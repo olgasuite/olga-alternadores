@@ -40,7 +40,8 @@
 # de video (NVIDIA, AMD ou Intel). Sem ela o icone abre, mas avisa ao tentar trocar.
 # Arquivo em ASCII puro.
 
-param([string[]]$Itens, [switch]$Todos, [string[]]$Remover)
+param([string[]]$Itens, [switch]$Todos, [string[]]$Remover, [switch]$Estado, [string]$ArquivoLog)
+# -Estado: so responde (JSON) o que esta instalado neste PC - usado pelo menu "..." da Barra OLGA
 
 $origem = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dest = 'C:\Scripts'
@@ -479,6 +480,12 @@ function Uninstall-Item([string]$nome) {
     }
 }
 
+if ($Estado) {
+    $lista = foreach ($c in $CATALOGO) { [pscustomobject]@{ Nome = $c.Nome; Titulo = $c.Titulo; Instalado = [bool](Test-Instalado $c.Nome) } }
+    [Console]::Out.Write((ConvertTo-Json @($lista) -Compress))
+    exit 0
+}
+
 # ---------- o que fazer ----------
 $nomes = @($CATALOGO | ForEach-Object { $_.Nome })
 $instalar = @(); $remover = @($Remover)   # $remover e $Remover sao a mesma variavel (PowerShell ignora maiusculas)
@@ -556,8 +563,14 @@ if ($reiniciarBarra -and -not ($reiniciarExplorer -and $WIN11)) {
     $log += 'Explorador reiniciado para aplicar a barra de tarefas.'
 }
 if (-not $log) { $log = @('Nada mudou.') }
+# guarda de onde o instalador foi rodado: o menu "..." da Barra OLGA o encontra por aqui
+try {
+    New-Item -Path 'HKCU:\Software\OLGA\Alternadores' -Force | Out-Null
+    Set-ItemProperty 'HKCU:\Software\OLGA\Alternadores' -Name 'Origem' -Value $origem
+} catch { }
 if ($instalar -contains 'TelaScope') { $log += ''; $log += 'TelaScope: precisa da resolucao personalizada 1920x804 no painel da placa de video.' }
 if ($instalar -contains 'EjetarMenu' -and $WIN11 -and -not (Test-Instalado 'MenuClassico')) { $log += ''; $log += 'Ejetar no clique direito: sem o Menu classico, no Windows 11 fica em "Mostrar mais opcoes".' }
 $log += ''; $log += 'Se algum icone nao aparecer, ver a setinha ^ da bandeja (icones ocultos).'
 $log | ForEach-Object { Write-Host $_ }
+if ($ArquivoLog) { try { $log | Set-Content -Path $ArquivoLog -Encoding UTF8 } catch { } }
 if ($interativo) { [void][System.Windows.Forms.MessageBox]::Show(($log -join "`n"), 'Alternadores OLGA', 'OK', 'Information') }

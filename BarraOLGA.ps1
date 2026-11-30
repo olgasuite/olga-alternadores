@@ -39,8 +39,12 @@ public class OlgaBarraForm : Form {
     // estados: ATIVA (aberta, ou recolhida = volta ao pousar o mouse no lugar dela) e DESATIVADA
     // (some e nao volta com o mouse; o icone da bandeja reativa). Fica salvo no registro.
     public bool BordaAtiva = true;
-    Rectangle btnRecolher = Rectangle.Empty, btnDesativar = Rectangle.Empty;
-    int sobreBtn = 0;   // 1 = recolher, 2 = desativar
+    Rectangle btnRecolher = Rectangle.Empty, btnDesativar = Rectangle.Empty, btnMais = Rectangle.Empty;
+    int sobreBtn = 0;   // 1 = recolher, 2 = desativar, 3 = "..." (alternadores deste PC)
+    // botao "...": o menu e montado no PowerShell (le o estado pelo instalar.ps1 -Estado)
+    public event EventHandler PedirMenuConfig;
+    public Point PontoMenuConfig;
+    public bool MenuConfigAberto = false;
     public void DefinirBorda(bool sim) {
         BordaAtiva = sim;
         try { var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG); k.SetValue("Borda", sim ? "1" : "0"); k.Close(); } catch { }
@@ -141,7 +145,7 @@ public class OlgaBarraForm : Form {
             if (!IsWindow(it.Janela) || (DateTime.Now - it.Visto).TotalSeconds > 10) { if (it.Imagem != null) it.Imagem.Dispose(); itens.Remove(k); }
         }
         ordem = itens.Values.OrderBy(x => x.Ordem).ThenBy(x => x.Nome).ToList();
-        int w = Math.Max(200, MARGEM * 2 + ordem.Count * CEL + BTN * 2 + 6);
+        int w = Math.Max(220, MARGEM * 2 + ordem.Count * CEL + BTN * 3 + 6);
         if (Width != w) { Width = w; Posicionar(false); }
     }
 
@@ -205,7 +209,7 @@ public class OlgaBarraForm : Form {
             return;
         }
         var r = Bounds; r.Inflate(6, 6);
-        if (r.Contains(Cursor.Position) || Fixa || menuBarra.Visible) ultDentro = DateTime.Now;
+        if (r.Contains(Cursor.Position) || Fixa || menuBarra.Visible || MenuConfigAberto) ultDentro = DateTime.Now;
         else if ((DateTime.Now - ultDentro).TotalSeconds > ESPERA) Esconder();
         if (++cont % 25 == 0) { Reordenar(); Invalidate(); }   // a cada ~0,5 s
     }
@@ -229,7 +233,13 @@ public class OlgaBarraForm : Form {
         // na ponta direita: recolher (seta para cima num traco) e desativar (x)
         btnDesativar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
         btnRecolher = new Rectangle(btnDesativar.X - BTN, 7, BTN - 4, ALT - 15);
-        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnRecolher.X - 4, 8, btnRecolher.X - 4, ALT - 9);
+        btnMais = new Rectangle(btnRecolher.X - BTN, 7, BTN - 4, ALT - 15);
+        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnMais.X - 4, 8, btnMais.X - 4, ALT - 9);
+        if (sobreBtn == 3 || MenuConfigAberto) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnMais);
+        using (var b = new SolidBrush(sobreBtn == 3 || MenuConfigAberto ? Color.White : Color.FromArgb(170, 170, 170))) {
+            int cx = btnMais.X + btnMais.Width / 2, cy = btnMais.Y + btnMais.Height / 2;
+            for (int k = -1; k <= 1; k++) g.FillEllipse(b, cx + k * 6 - 2, cy - 2, 4, 4);   // "..."
+        }
         if (sobreBtn == 1) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnRecolher);
         if (sobreBtn == 2) using (var b = new SolidBrush(Color.FromArgb(75, 55, 55))) g.FillRectangle(b, btnDesativar);
         using (var p = new Pen(sobreBtn == 1 ? Color.White : Color.FromArgb(170, 170, 170), 2f)) {
@@ -263,10 +273,11 @@ public class OlgaBarraForm : Form {
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         int c = Celula(e.Location);
-        int nb = btnRecolher.Contains(e.Location) ? 1 : btnDesativar.Contains(e.Location) ? 2 : 0;
+        int nb = btnRecolher.Contains(e.Location) ? 1 : btnDesativar.Contains(e.Location) ? 2 : btnMais.Contains(e.Location) ? 3 : 0;
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
-            dica.SetToolTip(this, nb == 1 ? "Recolher (pousar o mouse aqui em cima traz de volta)"
+            dica.SetToolTip(this, nb == 3 ? "Alternadores deste PC: instalar, desinstalar, icones sempre visiveis"
+                : nb == 1 ? "Recolher (pousar o mouse aqui em cima traz de volta)"
                 : nb == 2 ? "Desativar a barra (nao volta com o mouse; o icone da Barra OLGA na bandeja reativa)"
                 : c >= 0 ? ordem[c].Dica : "");
         }
@@ -279,6 +290,11 @@ public class OlgaBarraForm : Form {
         int c = Celula(e.Location);
         // direito fora dos icones (parte vazia ou botoes): menu da barra (fixar, recolher, desativar)
         if (e.Button == MouseButtons.Right && c < 0) { menuBarra.Show(this, e.Location); return; }
+        if (btnMais.Contains(e.Location)) {
+            PontoMenuConfig = PointToScreen(new Point(btnMais.Left, btnMais.Bottom + 4));
+            if (PedirMenuConfig != null) PedirMenuConfig(this, EventArgs.Empty);
+            return;
+        }
         if (btnRecolher.Contains(e.Location)) { Recolher(); return; }
         if (btnDesativar.Contains(e.Location)) { Desativar(); return; }
         if (c < 0) { if (!Fixa) Esconder(); return; }   // clique numa parte vazia: a barra sobe (se nao estiver fixa)
@@ -335,6 +351,105 @@ $tray.add_MouseClick({
     # clique no icone: barra ativa (aberta ou recolhida) -> desativa; desativada -> reativa e mostra
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.CliqueIcone() }
 })
+# ---------- "Alternadores deste PC": rever a instalacao (botao "..." da barra e clique direito no icone) ----------
+function Find-Instalador {
+    $o = (Get-ItemProperty 'HKCU:\Software\OLGA\Alternadores' -ErrorAction SilentlyContinue).Origem
+    if ($o -and (Test-Path (Join-Path $o 'instalar.ps1'))) { return (Join-Path $o 'instalar.ps1') }
+    # sem registro: procura a copia do Meu Drive (pula discos de rede, que podem demorar)
+    foreach ($d in Get-PSDrive -PSProvider FileSystem) {
+        if ($d.DisplayRoot -like '\\*') { continue }
+        $c = Join-Path $d.Root 'Meu Drive\07_Software\OLGA\ALTERNADORES\instalar.ps1'
+        if (Test-Path $c) { return $c }
+    }
+    return $null
+}
+
+$script:instalador = $null
+$script:tarefa = $null
+function Invoke-Alternador($nome, [bool]$instalar, $titulo) {
+    $verbo = $(if ($instalar) { 'Instalar' } else { 'Desinstalar' })
+    $extra = ''
+    if ($nome -eq 'Monitor') { $extra = "`n`nO Monitor pede permissao de administrador." }
+    if ($nome -eq 'BarraOLGA' -and -not $instalar) { $extra = "`n`nA propria Barra OLGA vai fechar." }
+    if ($nome -in 'DetalhesPastas', 'BarraLimpa', 'MenuClassico') { $extra = "`n`nO Explorador sera reiniciado (alguns segundos sem barra de tarefas)." }
+    if ($nome -eq 'IconesVisiveis') { $extra = "`n`nWindows 10 e RetroBar: vale para todos os icones da bandeja." }
+    $r = [System.Windows.Forms.MessageBox]::Show("$verbo '$titulo'?$extra", 'Alternadores OLGA', 'OKCancel', 'Question')
+    if ($r -ne 'OK') { return }
+    if ($script:tarefa -and -not $script:tarefa.Proc.HasExited) {
+        [void][System.Windows.Forms.MessageBox]::Show('Ainda tem uma instalacao em andamento. Espere terminar.', 'Alternadores OLGA'); return
+    }
+    $log = Join-Path $env:TEMP 'olga_alternadores_menu.log'
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $acao = $(if ($instalar) { '-Itens' } else { '-Remover' })
+    $arg = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$script:instalador`"", $acao, $nome, '-ArquivoLog', "`"$log`"")
+    $proc = Start-Process powershell.exe -ArgumentList $arg -WindowStyle Hidden -PassThru
+    $script:tarefa = @{ Proc = $proc; Log = $log; Titulo = "$verbo $titulo" }
+    $tray.ShowBalloonTip(2000, 'Alternadores OLGA', "$verbo '$titulo'...", 'Info')
+}
+
+# resultado da instalacao feita pelo menu
+$tmrTarefa = New-Object System.Windows.Forms.Timer
+$tmrTarefa.Interval = 1000
+$tmrTarefa.add_Tick({
+    if (-not $script:tarefa -or -not $script:tarefa.Proc.HasExited) { return }
+    $t = $script:tarefa; $script:tarefa = $null
+    $txt = $(if (Test-Path $t.Log) { (Get-Content $t.Log | Where-Object { $_ -and $_ -notmatch 'setinha \^' }) -join "`n" } else { 'Terminou (sem relatorio).' })
+    [void][System.Windows.Forms.MessageBox]::Show($txt, $t.Titulo, 'OK', 'Information')
+})
+$tmrTarefa.Start()
+
+function Fill-MenuAlternadores($itens) {
+    $itens.Clear()
+    $script:instalador = Find-Instalador
+    if (-not $script:instalador) {
+        $x = $itens.Add('Instalador nao encontrado: rode o instalar.ps1 uma vez (Meu Drive\07_Software\OLGA\ALTERNADORES)'); $x.Enabled = $false
+        return
+    }
+    try {
+        $json = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:instalador -Estado
+        # no PowerShell 5.1 o ConvertFrom-Json devolve a lista inteira como um objeto so: desembrulhar
+        $estado = @($json | ConvertFrom-Json | ForEach-Object { $_ })
+    } catch { $estado = @() }
+    if (-not $estado) { $x = $itens.Add('Nao consegui ler o estado da instalacao'); $x.Enabled = $false; return }
+    $cab = $itens.Add('Marcados = instalados. Clique para instalar / desinstalar:'); $cab.Enabled = $false
+    foreach ($e in $estado) {
+        if ($e.Nome -eq 'IconesVisiveis') { continue }
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem ([string]$e.Titulo)
+        $mi.Checked = [bool]$e.Instalado; $mi.Tag = $e
+        $mi.add_Click({ param($s, $a) $t = $s.Tag; Invoke-Alternador $t.Nome (-not [bool]$t.Instalado) $t.Titulo })
+        [void]$itens.Add($mi)
+    }
+    [void]$itens.Add('-')
+    $vis = $estado | Where-Object { $_.Nome -eq 'IconesVisiveis' } | Select-Object -First 1
+    if ($vis) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem ([string]$vis.Titulo)
+        $mi.Checked = [bool]$vis.Instalado; $mi.Tag = $vis
+        $mi.add_Click({ param($s, $a) $t = $s.Tag; Invoke-Alternador $t.Nome (-not [bool]$t.Instalado) $t.Titulo })
+        [void]$itens.Add($mi)
+    }
+    [void]$itens.Add('-')
+    $abrir = $itens.Add('Abrir o instalador completo...')
+    $abrir.add_Click({ Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script:instalador`"" })
+}
+
+# botao "..." da barra
+$menuCfg = New-Object System.Windows.Forms.ContextMenuStrip
+$menuCfg.add_Closed({ $barra.MenuConfigAberto = $false; $barra.Invalidate() })
+$barra.add_PedirMenuConfig({
+    $barra.MenuConfigAberto = $true; $barra.Invalidate()
+    $barra.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    Fill-MenuAlternadores $menuCfg.Items
+    $barra.Cursor = [System.Windows.Forms.Cursors]::Default
+    $menuCfg.Show($barra.PontoMenuConfig)
+})
+
+# clique direito no icone da bandeja: o mesmo menu como submenu
+$miAlt = New-Object System.Windows.Forms.ToolStripMenuItem 'Alternadores deste PC'
+[void]$miAlt.DropDownItems.Add('carregando...')
+$miAlt.add_DropDownOpening({ Fill-MenuAlternadores $miAlt.DropDownItems })
+$menu.Items.Insert(0, (New-Object System.Windows.Forms.ToolStripSeparator))
+$menu.Items.Insert(0, $miAlt)
+
 $tray.Visible = $true
 # o proprio icone da Barra OLGA tambem aparece na barra (primeiro, a esquerda), com o mesmo clique e menu
 try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'BarraOLGA', 5) } catch { }
