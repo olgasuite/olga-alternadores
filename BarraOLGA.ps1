@@ -31,7 +31,17 @@ public class OlgaBarraForm : Form {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string s);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
 
-    const int CEL = 34, ICO = 24, ALT = 40, MARGEM = 8;
+    const int CEL = 34, ICO = 24, ALT = 40, MARGEM = 8, BTN = 28;
+    const string REG = @"Software\OLGA\BarraOLGA";
+    // borda de cima chama a barra? (botao de desligar na barra; o icone da bandeja religa)
+    public bool BordaAtiva = true;
+    Rectangle btnDesligar = Rectangle.Empty;
+    bool sobreBtn = false;
+    public void DefinirBorda(bool sim) {
+        BordaAtiva = sim;
+        try { var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG); k.SetValue("Borda", sim ? "1" : "0"); k.Close(); } catch { }
+    }
+    public void Desativar() { DefinirBorda(false); Esconder(); }
     const double ESPERA = 2.5;   // segundos fora da barra ate ela subir
     int MSG;
     Dictionary<string, OlgaBarItem> itens = new Dictionary<string, OlgaBarItem>();
@@ -53,6 +63,7 @@ public class OlgaBarraForm : Form {
         BackColor = Color.FromArgb(28, 28, 28);
         MSG = RegisterWindowMessage("OLGA_Barra_Comando");
         dica.InitialDelay = 300; dica.ShowAlways = true;
+        try { var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(REG); if (k != null) { BordaAtiva = (string)k.GetValue("Borda", "1") == "1"; k.Close(); } } catch { }
         tmr = new Timer(); tmr.Interval = 20; tmr.Tick += Tick; tmr.Start();
         // cria a janela ja (escondida) para os alternadores acharem e mandarem os icones
         CreateHandle();
@@ -101,7 +112,7 @@ public class OlgaBarraForm : Form {
             if (!IsWindow(it.Janela) || (DateTime.Now - it.Visto).TotalSeconds > 10) { if (it.Imagem != null) it.Imagem.Dispose(); itens.Remove(k); }
         }
         ordem = itens.Values.OrderBy(x => x.Ordem).ThenBy(x => x.Nome).ToList();
-        int w = Math.Max(150, MARGEM * 2 + ordem.Count * CEL);
+        int w = Math.Max(180, MARGEM * 2 + ordem.Count * CEL + BTN + 6);
         if (Width != w) { Width = w; Posicionar(false); }
     }
 
@@ -140,7 +151,7 @@ public class OlgaBarraForm : Form {
 
     void Tick(object s, EventArgs e) {
         if (!Visible) {
-            if (!BordaQuente()) { naBorda = DateTime.MinValue; return; }
+            if (!BordaAtiva || !BordaQuente()) { naBorda = DateTime.MinValue; return; }
             if (naBorda == DateTime.MinValue) naBorda = DateTime.Now;
             else if ((DateTime.Now - naBorda).TotalMilliseconds >= 400) { naBorda = DateTime.MinValue; Mostrar(); }
             return;
@@ -173,8 +184,17 @@ public class OlgaBarraForm : Form {
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         using (var p = new Pen(Color.FromArgb(70, 70, 70))) g.DrawRectangle(p, 0, -1, Width - 1, Height);
         using (var p = new Pen(Color.FromArgb(255, 150, 30), 2)) g.DrawLine(p, 1, Height - 1, Width - 2, Height - 1);
+        // botao de desligar (simbolo liga/desliga) na ponta direita
+        btnDesligar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
+        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnDesligar.X - 4, 8, btnDesligar.X - 4, ALT - 9);
+        if (sobreBtn) using (var b = new SolidBrush(Color.FromArgb(90, 35, 35))) g.FillRectangle(b, btnDesligar);
+        using (var p = new Pen(sobreBtn ? Color.FromArgb(255, 120, 120) : Color.FromArgb(160, 160, 160), 2f)) {
+            int cx = btnDesligar.X + btnDesligar.Width / 2, cy = btnDesligar.Y + btnDesligar.Height / 2 + 1, r = 6;
+            g.DrawArc(p, cx - r, cy - r, 2 * r, 2 * r, -60, 300);
+            g.DrawLine(p, cx, cy - r - 2, cx, cy - 1);
+        }
         if (ordem.Count == 0) {
-            TextRenderer.DrawText(g, "nenhum icone OLGA aberto", Font, ClientRectangle, Color.FromArgb(150, 150, 150),
+            TextRenderer.DrawText(g, "nenhum icone OLGA aberto", Font, new Rectangle(0, 0, Width - BTN - 8, Height), Color.FromArgb(150, 150, 150),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }
@@ -190,16 +210,18 @@ public class OlgaBarraForm : Form {
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         int c = Celula(e.Location);
-        if (c != sobre) {
-            sobre = c; Invalidate();
-            dica.SetToolTip(this, c >= 0 ? ordem[c].Dica : "");
+        bool nb = btnDesligar.Contains(e.Location);
+        if (c != sobre || nb != sobreBtn) {
+            sobre = c; sobreBtn = nb; Invalidate();
+            dica.SetToolTip(this, nb ? "Desligar a barra (para de aparecer no topo; o icone da Barra OLGA na bandeja religa)" : c >= 0 ? ordem[c].Dica : "");
         }
-        Cursor = c >= 0 ? Cursors.Hand : Cursors.Default;
+        Cursor = c >= 0 || nb ? Cursors.Hand : Cursors.Default;
     }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sobre = -1; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sobre = -1; sobreBtn = false; Invalidate(); }
 
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
+        if (btnDesligar.Contains(e.Location)) { Desativar(); return; }
         int c = Celula(e.Location);
         if (c < 0) { Esconder(); return; }   // clique numa parte vazia: a barra sobe
         var it = ordem[c];
@@ -240,14 +262,18 @@ $barra = New-Object OlgaBarraForm
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miMostrar = $menu.Items.Add('Mostrar barra no topo')
+$miBorda = $menu.Items.Add('Aparecer ao encostar o mouse no topo')
 [void]$menu.Items.Add('-')
 $miSair = $menu.Items.Add('Sair')
-$miMostrar.add_Click({ $barra.Mostrar() })
+$miMostrar.add_Click({ $barra.DefinirBorda($true); $barra.Mostrar() })
+$miBorda.add_Click({ $barra.DefinirBorda(-not $barra.BordaAtiva) })
+$menu.add_Opening({ $miBorda.Checked = $barra.BordaAtiva })
 $miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.Alternar() }
+    # clicar no icone tambem religa a barra (se foi desligada pelo botao dela)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.DefinirBorda($true); $barra.Alternar() }
 })
 $tray.Visible = $true
 
