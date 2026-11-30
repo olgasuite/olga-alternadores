@@ -10,7 +10,15 @@
 # IconesDesktop: clique na bandeja esconde/mostra os icones da Area de Trabalho (a opcao "Mostrar icones
 # da area de trabalho" do Windows). Ao desinstalar, se estiverem escondidos, voltam.
 #
-# Nomes: AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# VUMeter: icone da bandeja e um mini VU da saida de audio padrao; clique mostra/esconde a janela
+# com uma barra por canal (dBFS, pico, CLIP, canal mudo em vermelho). Posicao salva em HKCU\Software\OLGA\VUMeter.
+#
+# Monitor: icone da bandeja = temperatura da CPU; clique abre CPU/RAM/placa de video/discos/rede (ipconfig)/
+# programas. Usa a LibreHardwareMonitorLib (pasta MonitorLib) + driver PawnIO (instalado se faltar) e roda
+# elevado pela tarefa agendada OLGA_Monitor (no logon). Instalar/remover pede administrador (um UAC).
+# Desinstalar nao remove o PawnIO (sai em Aplicativos instalados, se quiser).
+#
+# Nomes: AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -67,6 +75,10 @@ $CATALOGO = @(
         Desc = 'Clique abre a Lixeira; menu esvazia. Some da Area de Trabalho (volta se desmarcar).' }
     [pscustomobject]@{ Nome = 'IconesDesktop'; Padrao = $true; Titulo = 'Esconder / mostrar icones da Area de Trabalho';
         Desc = 'Clique esconde ou mostra os icones (opcao do Windows; nada e ocultado nos arquivos).' }
+    [pscustomobject]@{ Nome = 'VUMeter';       Padrao = $true;  Titulo = 'VU meter da saida de audio';
+        Desc = 'Icone e um mini VU ao vivo; clique mostra/esconde o medidor por canal (pico, CLIP, canal mudo).' }
+    [pscustomobject]@{ Nome = 'Monitor';       Padrao = $true;  Titulo = 'Monitor do PC (temperatura, uso, discos, rede)';
+        Desc = 'Icone = temperatura da CPU; clique mostra CPU, RAM, video, discos, ipconfig. Pede administrador.' }
     [pscustomobject]@{ Nome = 'TaxaTela';     Padrao = $true;  Titulo = 'Taxa de atualizacao (Hz)';
         Desc = 'Clique escolhe a taxa; a troca so acontece ao parar de clicar.' }
     [pscustomobject]@{ Nome = 'TelaScope';     Padrao = $false; Titulo = 'Tela Scope 1920x804 / 1920x1080 (2a tela)';
@@ -84,6 +96,7 @@ function Test-Instalado([string]$nome) {
     if ($nome -eq 'MenuClassico') { return (Test-Path "$REGCLASSICO\InprocServer32") }
     if ($nome -eq 'DetalhesPastas') { return (Test-Path $REGDETALHES) }
     if ($nome -eq 'BarraLimpa') { return (Test-Path $REGBARRA) }
+    if ($nome -eq 'Monitor') { & schtasks.exe /query /tn 'OLGA_Monitor' 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
     return (Test-Path (Join-Path $startup "$nome.lnk"))
 }
 
@@ -263,7 +276,65 @@ function Uninstall-BarraLimpa {
     $script:reiniciarBarra = $true
 }
 
+# ---------- Monitor: roda elevado (sensores), entao tudo passa por um script com UAC ----------
+function Invoke-MonitorAdmin([bool]$instalar) {
+    $usuario = "$env:USERDOMAIN\$env:USERNAME"
+    $log = Join-Path $env:TEMP 'olga_monitor_instalar.log'
+    # o processo elevado pode nao enxergar o drive do Google Drive: copiar antes para uma pasta local
+    $etapa = Join-Path $env:TEMP 'olga_monitor_etapa'
+    if ($instalar -and -not (Test-Path (Join-Path $origem 'MonitorLib\LibreHardwareMonitorLib.dll'))) {
+        # copia vinda do GitHub (sem .dll/.exe): baixa as dependencias
+        & (Join-Path $origem 'baixar_monitorlib.ps1')
+    }
+    if ($instalar) {
+        Remove-Item $etapa -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force "$etapa\MonitorLib" | Out-Null
+        Copy-Item (Join-Path $origem 'Monitor.ps1'), (Join-Path $origem 'Monitor.vbs') $etapa -Force
+        Copy-Item (Join-Path $origem 'MonitorLib\*') "$etapa\MonitorLib" -Force
+    }
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $passos = @"
+`$ErrorActionPreference = 'Continue'
+`$log = '$log'
+function Out-Log([string]`$s) { Add-Content -Path `$log -Value `$s }
+# fecha a instancia aberta (elevada: so da para fechar daqui)
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { `$_.CommandLine -match '\\Monitor\.ps1' } |
+    ForEach-Object { Stop-Process -Id `$_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 800
+Unregister-ScheduledTask -TaskName 'OLGA_Monitor' -Confirm:`$false -ErrorAction SilentlyContinue
+if (-not `$$instalar) {
+    Remove-Item '$dest\Monitor.ps1', '$dest\Monitor.vbs' -Force -ErrorAction SilentlyContinue
+    Remove-Item '$dest\MonitorLib' -Recurse -Force -ErrorAction SilentlyContinue
+    Out-Log 'Monitor removido (o driver PawnIO continua instalado).'
+    exit 0
+}
+New-Item -ItemType Directory -Force '$dest\MonitorLib' | Out-Null
+Copy-Item '$etapa\Monitor.ps1', '$etapa\Monitor.vbs' '$dest' -Force
+Copy-Item '$etapa\MonitorLib\*' '$dest\MonitorLib' -Force
+if (-not (Get-Service PawnIO -ErrorAction SilentlyContinue)) {
+    `$p = Start-Process '$dest\MonitorLib\PawnIO_setup.exe' -ArgumentList '-install', '-silent' -Wait -PassThru
+    Out-Log ('Driver PawnIO instalado (saida ' + `$p.ExitCode + ').')
+}
+`$a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"$dest\Monitor.vbs"'
+`$t = New-ScheduledTaskTrigger -AtLogOn -User '$usuario'
+`$pr = New-ScheduledTaskPrincipal -UserId '$usuario' -LogonType Interactive -RunLevel Highest
+`$st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'OLGA_Monitor' -Action `$a -Trigger `$t -Principal `$pr -Settings `$st -Force | Out-Null
+Start-ScheduledTask -TaskName 'OLGA_Monitor'
+Out-Log 'Monitor: tarefa OLGA_Monitor criada e iniciada (elevada, no logon).'
+"@
+    $arq = Join-Path $env:TEMP 'olga_monitor_admin.ps1'
+    Set-Content -Path $arq -Value $passos -Encoding UTF8
+    try {
+        $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$arq`"" -Verb RunAs -Wait -PassThru -ErrorAction Stop
+    } catch { throw 'o pedido de administrador foi recusado' }
+    Remove-Item $arq -ErrorAction SilentlyContinue
+    Remove-Item $etapa -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $log) { $script:log += @(Get-Content $log) }
+}
+
 function Install-Item([string]$nome) {
+    if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $true; return }
     if ($nome -eq 'BarraLimpa') { Install-BarraLimpa; return }
     if ($nome -eq 'DetalhesPastas') { Install-DetalhesPastas; return }
     if ($nome -eq 'MenuClassico') {
@@ -292,6 +363,7 @@ function Install-Item([string]$nome) {
 }
 
 function Uninstall-Item([string]$nome) {
+    if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $false; return }
     if ($nome -eq 'BarraLimpa') { Uninstall-BarraLimpa; return }
     if ($nome -eq 'DetalhesPastas') { Uninstall-DetalhesPastas; return }
     if ($nome -eq 'MenuClassico') {

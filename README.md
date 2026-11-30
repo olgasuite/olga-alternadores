@@ -8,7 +8,9 @@ Icones de bandeja para Windows: alternar tela (duplicar/estender), saida de audi
 | Icone | O que faz |
 |---|---|
 | AlternarTela | Clique alterna a 2a tela entre Duplicar e Estender. |
-| AlternarAudio | Clique vai para a proxima saida de audio; depois da ultima, mudo (icone com X vermelho). Botao direito lista todas e tem o item Mudo. |
+| AlternarAudio | Clique vai para a proxima saida de audio; depois da ultima, mudo. Icone: corneta azul com seta circular laranja (X vermelho no mudo). Botao direito lista todas e tem o item Mudo. |
+| VUMeter | O icone e um mini VU ao vivo da saida de audio padrao (uma barrinha por canal). Clique mostra/esconde a janela: uma barra de LEDs por canal (L R C LFE Ls Rs...), escala em dBFS, pico segurado, aviso de CLIP e nome do canal em vermelho quando ele fica mudo enquanto os outros tocam (falso 5.1). Le o medidor de pico do proprio Windows (nao captura o audio). Botao "-" no topo recolhe a janela. |
+| Monitor | O icone mostra a temperatura da CPU (46 graus, fundo verde/amarelo/vermelho). Clique abre: CPU (uso, por nucleo, temperatura, consumo, clock, ventoinha), RAM, placa de video (uso, VRAM, temperatura, consumo, decodificacao/codificacao de video), discos (atividade, leitura/gravacao, espaco livre, temperatura; HDs USB incluidos), rede com os dados do ipconfig e velocimetro da internet (botao "Medir agora", servidor do Cloudflare), e os programas que mais usam CPU. Usa a LibreHardwareMonitorLib + driver PawnIO e roda como administrador por uma tarefa agendada no logon (instalar pede um UAC). |
 | EjetarDisco | Menu com os discos externos para ejetar; mostra qual programa segura o disco. Tambem pode ficar no clique direito do HD no Explorador ("Ejetar disco (OLGA)"; no Windows 11 sem o MenuClassico, fica em "Mostrar mais opcoes"). |
 | TaxaTela | O icone mostra a taxa atual (Hz). Cada clique passa para a proxima taxa disponivel na resolucao atual, com um aviso grande; a troca so acontece 2,5 s depois do ultimo clique, para a tela nao piscar a cada opcao. Botao direito: taxas para trocar na hora e qual tela o clique muda. So muda a frequencia (nao mexe na resolucao, nao desfaz o scope do TelaScope). |
 | TelaScope | Clique alterna a 2a tela entre scope (1920x804) e padrao (1920x1080). Tambem corrige o DCP-o-matic Player 2.18 em modo duas telas, que abre a janela de imagem com 1920x1080 numa tela scope e faz o flat vazar para a tela principal. |
@@ -22,6 +24,8 @@ Icones de bandeja para Windows: alternar tela (duplicar/estender), saida de audi
 
 **Instalar:** botao direito em `instalar.ps1` > Executar com o PowerShell. Abre uma janela para escolher quais icones instalar (o que ja esta instalado vem marcado; desmarcar desinstala). Copia para `C:\Scripts`, cria atalhos na Inicializacao do Windows e abre os icones.
 
-Sem janela: `instalar.ps1 -Itens AlternarAudio,TaxaTela` (instala/atualiza so esses), `-Todos`, `-Remover TelaScope`. Nomes: AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, TaxaTela, TelaScope, MenuClassico, DetalhesPastas, BarraLimpa.
+Sem janela: `instalar.ps1 -Itens AlternarAudio,TaxaTela` (instala/atualiza so esses), `-Todos`, `-Remover TelaScope`. Nomes: AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TaxaTela, TelaScope, MenuClassico, DetalhesPastas, BarraLimpa.
+
+**Monitor - dependencias:** a pasta `MonitorLib` (dlls da [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 0.9.6, licenca MPL-2.0, e o instalador do driver [PawnIO](https://github.com/namazso/PawnIO.Setup) 2.2.0) nao vai no repositorio. O `instalar.ps1` roda o `baixar_monitorlib.ps1` sozinho quando ela falta (baixa das paginas oficiais e confere a assinatura do PawnIO). O PawnIO e instalado se ainda nao existir; desinstalar o Monitor nao o remove.
 
 Espelho da pasta `OLGA_SOFTWARE\ALTERNADORES`. Instaladores (.exe) e dependencias grandes ficam nos Releases.

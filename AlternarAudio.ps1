@@ -1,6 +1,8 @@
 # AlternarAudio.ps1 - icone na bandeja (ao lado do relogio) para trocar a saida de audio
 # Clique esquerdo: passa para a proxima saida da lista. Clique direito: menu com todas.
 # Usa a API interna IPolicyConfig (a mesma do painel de som do Windows).
+# 30/11/2026: o timer acompanha saida e mudo no esquema do VUMeter (objetos reaproveitados,
+# nome lido so quando a saida muda), porque o icone as vezes ficava preso no X.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -127,6 +129,42 @@ public static class AltAudio {
         var v = Vol(id); if (v == null) return -1;
         Guid g = Guid.Empty; return v.SetMute(mudo, ref g);
     }
+
+    // ---- acompanhamento do timer, no esquema do VUMeter (30/11/2026) ----
+    // enumerador e volume da saida atual criados uma vez e reaproveitados; o nome so e lido
+    // quando a saida muda (antes, cada mudanca de mudo varria todas as saidas: suspeito do X preso)
+    static IMMDeviceEnumerator enCache;
+    static string cId;
+    static IAudioEndpointVolume cVol;
+    static string cNome = "";
+    public static string NomeAtual { get { return cNome; } }
+    public static void Resetar() { enCache = null; cId = null; cVol = null; cNome = ""; }
+
+    public static string Checar() {
+        if (enCache == null) enCache = En();
+        IMMDevice d;
+        if (enCache.GetDefaultAudioEndpoint(0, 0, out d) != 0 || d == null) { cId = null; cVol = null; cNome = ""; return null; }
+        string id; d.GetId(out id);
+        if (id != cId || cVol == null) {
+            cId = id; cVol = null; cNome = "";
+            Guid iid = typeof(IAudioEndpointVolume).GUID; object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) == 0) cVol = (IAudioEndpointVolume)o;
+            try {
+                IPropertyStore ps; d.OpenPropertyStore(0, out ps);
+                PROPERTYKEY k = new PROPERTYKEY();
+                k.fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"); k.pid = 14;
+                PROPVARIANT v; ps.GetValue(ref k, out v);
+                cNome = Marshal.PtrToStringUni(v.p) ?? "";
+                PropVariantClear(ref v);
+            } catch { cNome = ""; }
+        }
+        return id;
+    }
+
+    public static bool MudoAtual() {
+        if (cVol == null) return false;
+        bool m; cVol.GetMute(out m); return m;
+    }
 }
 '@
 
@@ -158,9 +196,20 @@ function New-Icone([bool]$mudo = $false) {
         $g.DrawLine($x, 19, 9, 30, 23); $g.DrawLine($x, 30, 9, 19, 23)
         $x.Dispose()
     } else {
-        # ondas
-        $g.DrawArc($onda, 14, 9, 10, 14, -55, 110)
-        $g.DrawArc($onda, 14, 3, 17, 26, -55, 110)
+        # seta circular laranja (= alternar saida), no lugar das ondas
+        $cx = 25.0; $cy = 16.0; $r = 5.0
+        $g.DrawArc($onda, [single]($cx - $r), [single]($cy - $r), [single](2 * $r), [single](2 * $r), 40, 270)
+        $a = 310 * [Math]::PI / 180                                   # fim do arco
+        $ex = $cx + $r * [Math]::Cos($a); $ey = $cy + $r * [Math]::Sin($a)
+        $dx = -[Math]::Sin($a); $dy = [Math]::Cos($a)                 # sentido horario
+        $px = -$dy; $py = $dx
+        $ponta = [System.Drawing.PointF[]]@(
+            (New-Object System.Drawing.PointF ([single]($ex + 4.5 * $dx)), ([single]($ey + 4.5 * $dy))),
+            (New-Object System.Drawing.PointF ([single]($ex + 3.5 * $px)), ([single]($ey + 3.5 * $py))),
+            (New-Object System.Drawing.PointF ([single]($ex - 3.5 * $px)), ([single]($ey - 3.5 * $py))))
+        $lar = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 140, 0))
+        $g.FillPolygon($lar, $ponta)
+        $lar.Dispose()
     }
     $g.Dispose()
     $h = $bmp.GetHicon()
@@ -174,15 +223,37 @@ function Get-Nome($id) {
 }
 
 function Update-Estado {
-    try { $id = [AltAudio]::Atual() } catch { $id = $null }
-    try { $mudo = [AltAudio]::Mudo($id) } catch { $mudo = $false }
-    if ($id -eq $script:idAtual -and $mudo -eq $script:mudoAtual) { return }
+    try {
+        $id = [AltAudio]::Checar()
+        $mudo = [AltAudio]::MudoAtual()
+    } catch {
+        [AltAudio]::Resetar()   # objeto invalido (saida desligada etc.): recria no proximo tick
+        return
+    }
+    if ($id -eq $script:idAtual -and $mudo -eq $script:mudoAtual) {
+        # o Windows as vezes recusa a troca do icone (ex.: com o controle de volume aberto na tela)
+        # e o icone ficava errado para sempre: reaplica por 5 s apos cada mudanca e a cada 10 s
+        $script:ticks++
+        if ($script:reforcar -gt 0) { $script:reforcar--; Set-IconeEstado }
+        elseif ($script:ticks % 10 -eq 0) { Set-IconeEstado }
+        return
+    }
     $script:idAtual = $id
     $script:mudoAtual = $mudo
-    if ($mudo) { $tray.Icon = $script:icoMudo; $t = 'Audio: MUDO (' + (Get-Nome $id) + ')' }
-    else { $tray.Icon = $script:icoSom; $t = 'Audio: ' + (Get-Nome $id) }
+    $nome = $(if ([AltAudio]::NomeAtual) { [AltAudio]::NomeAtual } else { '(nenhuma)' })
+    if ($mudo) { $t = 'Audio: MUDO (' + $nome + ')' } else { $t = 'Audio: ' + $nome }
     if ($t.Length -gt 63) { $t = $t.Substring(0, 63) }   # limite do tooltip da bandeja
     $tray.Text = $t
+    Set-IconeEstado
+    $script:reforcar = 5
+}
+
+# troca o icone alternando entre duas instancias do mesmo desenho: com o mesmo objeto o
+# NotifyIcon nao manda nada ao Windows; com outro, reenvia (e e assim que a reaplicacao funciona)
+function Set-IconeEstado {
+    $script:alterna = -not $script:alterna
+    if ($script:mudoAtual) { $tray.Icon = $(if ($script:alterna) { $script:icoMudo } else { $script:icoMudo2 }) }
+    else { $tray.Icon = $(if ($script:alterna) { $script:icoSom } else { $script:icoSom2 }) }
 }
 
 function Set-Mudo([bool]$mudo) {
@@ -239,6 +310,11 @@ $script:hIcone = New-Icone $false
 $script:hIconeMudo = New-Icone $true
 $script:icoSom = [System.Drawing.Icon]::FromHandle($script:hIcone)
 $script:icoMudo = [System.Drawing.Icon]::FromHandle($script:hIconeMudo)
+$script:icoSom2 = [System.Drawing.Icon]::FromHandle($script:hIcone)
+$script:icoMudo2 = [System.Drawing.Icon]::FromHandle($script:hIconeMudo)
+$script:alterna = $false
+$script:reforcar = 0
+$script:ticks = 0
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $script:icoSom
 
@@ -276,7 +352,7 @@ $tray.Visible = $true
 
 # acompanha mudancas feitas por fora (painel de som, fone conectado etc.)
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 2000
+$timer.Interval = 1000
 $timer.add_Tick({ Update-Estado })
 $timer.Start()
 
