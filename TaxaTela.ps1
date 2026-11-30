@@ -304,6 +304,9 @@ $timer.Interval = 2000
 $timer.add_Tick({ try { Update-Estado } catch { } })
 $timer.Start()
 
+# Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'TaxaTela', 40) } catch { }
+
 [System.Windows.Forms.Application]::Run()
 
 $timer.Stop()

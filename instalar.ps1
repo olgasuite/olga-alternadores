@@ -89,6 +89,10 @@ $CATALOGO = @(
         Desc = 'Tira Pesquisar, Visao de Tarefas, Widgets/Noticias, Cortana, Chat, Copilot, Reunir Agora.' }
     [pscustomobject]@{ Nome = 'DetalhesPastas'; Padrao = $false; Titulo = 'Todas as pastas em Detalhes com as mesmas colunas';
         Desc = 'Nome, tipo, datas, tamanho, duracao, resolucao, bitrate, fps. Reinicia o Explorador.' }
+    [pscustomobject]@{ Nome = 'BarraOLGA';     Padrao = $false; Titulo = 'Barra OLGA no topo da tela';
+        Desc = 'Clique no icone: os icones OLGA descem numa barra no topo e somem sozinhos depois.' }
+    [pscustomobject]@{ Nome = 'IconesVisiveis'; Padrao = $false; Titulo = 'Icones OLGA sempre visiveis (sem a setinha ^)';
+        Desc = 'Win11: so os OLGA. Win10 e RetroBar: mostra todos os icones. Desmarcar devolve.' }
 )
 
 function Test-Instalado([string]$nome) {
@@ -97,6 +101,7 @@ function Test-Instalado([string]$nome) {
     if ($nome -eq 'DetalhesPastas') { return (Test-Path $REGDETALHES) }
     if ($nome -eq 'BarraLimpa') { return (Test-Path $REGBARRA) }
     if ($nome -eq 'Monitor') { & schtasks.exe /query /tn 'OLGA_Monitor' 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
+    if ($nome -eq 'IconesVisiveis') { return (Test-Path $REGVISIVEIS) }
     return (Test-Path (Join-Path $startup "$nome.lnk"))
 }
 
@@ -110,6 +115,92 @@ function Copy-Arquivos([string]$nome) {
     New-Item -ItemType Directory -Force $dest | Out-Null
     Copy-Item (Join-Path $origem "$nome.ps1") $dest -Force
     Copy-Item (Join-Path $origem "$nome.vbs") $dest -Force
+    # comum a todos os icones: ligacao com a Barra OLGA
+    $bc = Join-Path $origem 'BarraCliente.ps1'
+    if (Test-Path $bc) { Copy-Item $bc $dest -Force }
+}
+
+# ---------- IconesVisiveis: icones sempre a mostra (sem a setinha ^) ----------
+$REGVISIVEIS = 'HKCU:\Software\OLGA\IconesVisiveis'
+$NOTIFY11 = 'HKCU:\Control Panel\NotifyIconSettings'
+$RETROBAR = Join-Path $env:LOCALAPPDATA 'RetroBar\settings.json'
+
+function Set-RetroBarRecolher([bool]$recolher) {
+    if (-not (Test-Path $RETROBAR)) { return $null }
+    $proc = Get-Process RetroBar -ErrorAction SilentlyContinue | Select-Object -First 1
+    $exe = $(if ($proc) { $proc.Path } else { $null })
+    # o RetroBar grava as configuracoes ao sair: fechar antes de editar e abrir de novo
+    if ($proc) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 800 }
+    $txt = [IO.File]::ReadAllText($RETROBAR)
+    $antes = $(if ($txt -match '"CollapseNotifyIcons"\s*:\s*false') { 'false' } else { 'true' })
+    $novo = $(if ($recolher) { 'true' } else { 'false' })
+    if ($txt -match '"CollapseNotifyIcons"\s*:') { $txt = [regex]::Replace($txt, '"CollapseNotifyIcons"\s*:\s*(true|false)', '"CollapseNotifyIcons": ' + $novo) }
+    else { $txt = $txt -replace '^\s*\{', ('{' + "`r`n" + '  "CollapseNotifyIcons": ' + $novo + ',') }
+    [IO.File]::WriteAllText($RETROBAR, $txt, (New-Object Text.UTF8Encoding $false))
+    if ($exe) { Start-Process $exe }
+    return $antes
+}
+
+function Install-IconesVisiveis {
+    $primeira = -not (Test-Path $REGVISIVEIS)
+    if ($primeira) { New-Item -Path $REGVISIVEIS -Force | Out-Null }
+    if ($WIN11) {
+        # so os icones do PowerShell (os OLGA); os alternadores tambem promovem ao abrir (BarraCliente.ps1)
+        Start-Sleep -Seconds 3
+        $n = 0
+        Get-ChildItem $NOTIFY11 -ErrorAction SilentlyContinue | ForEach-Object {
+            $v = Get-ItemProperty $_.PSPath
+            if ($v.ExecutablePath -match '\\powershell\.exe$' -and $v.IsPromoted -ne 1) {
+                if ($primeira) { New-ItemProperty $REGVISIVEIS -Name $_.PSChildName -Value $(if ($null -eq $v.IsPromoted) { 'ausente' } else { "$($v.IsPromoted)" }) -PropertyType String -Force | Out-Null }
+                Set-ItemProperty $_.PSPath -Name IsPromoted -Value 1 -Type DWord; $n++
+            }
+        }
+        $script:log += "IconesVisiveis: $n icone(s) OLGA marcados como sempre visiveis."
+    } else {
+        $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
+        $ant = (Get-ItemProperty $adv -Name EnableAutoTray -ErrorAction SilentlyContinue).EnableAutoTray
+        if ($primeira) { New-ItemProperty $REGVISIVEIS -Name 'EnableAutoTray' -Value $(if ($null -eq $ant) { 'ausente' } else { "$ant" }) -PropertyType String -Force | Out-Null }
+        Set-ItemProperty $adv -Name EnableAutoTray -Value 0 -Type DWord
+        $script:reiniciarBarra = $true
+        $script:log += 'IconesVisiveis: Windows 10 mostra todos os icones da bandeja.'
+    }
+    $r = Set-RetroBarRecolher $false
+    if ($null -ne $r) {
+        if ($primeira) { New-ItemProperty $REGVISIVEIS -Name 'RetroBar' -Value $r -PropertyType String -Force | Out-Null }
+        $script:log += 'IconesVisiveis: RetroBar sem recolher icones.'
+    }
+}
+
+function Uninstall-IconesVisiveis {
+    if (-not (Test-Path $REGVISIVEIS)) { return }
+    $ant = Get-ItemProperty $REGVISIVEIS
+    foreach ($pr in $ant.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }) {
+        if ($pr.Name -eq 'EnableAutoTray') {
+            $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
+            if ($pr.Value -eq 'ausente') { Remove-ItemProperty $adv -Name EnableAutoTray -ErrorAction SilentlyContinue }
+            else { Set-ItemProperty $adv -Name EnableAutoTray -Value ([int]$pr.Value) -Type DWord }
+            $script:reiniciarBarra = $true
+        } elseif ($pr.Name -eq 'RetroBar') {
+            [void](Set-RetroBarRecolher ($pr.Value -eq 'true'))
+        } else {
+            $k = Join-Path $NOTIFY11 $pr.Name
+            if (Test-Path $k) {
+                if ($pr.Value -eq 'ausente') { Remove-ItemProperty $k -Name IsPromoted -ErrorAction SilentlyContinue }
+                else { Set-ItemProperty $k -Name IsPromoted -Value ([int]$pr.Value) -Type DWord }
+            }
+        }
+    }
+    if ($WIN11) {
+        # os que os alternadores marcaram depois (sem valor anterior guardado) voltam ao padrao do Windows
+        $guardados = @($ant.PSObject.Properties | ForEach-Object { $_.Name })
+        Get-ChildItem $NOTIFY11 -ErrorAction SilentlyContinue | ForEach-Object {
+            $v = Get-ItemProperty $_.PSPath
+            if ($v.ExecutablePath -match '\\powershell\.exe$' -and $guardados -notcontains $_.PSChildName) {
+                Remove-ItemProperty $_.PSPath -Name IsPromoted -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    Remove-Item $REGVISIVEIS -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function Set-LixeiraNaAreaDeTrabalho([bool]$mostrar) {
@@ -289,7 +380,7 @@ function Invoke-MonitorAdmin([bool]$instalar) {
     if ($instalar) {
         Remove-Item $etapa -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force "$etapa\MonitorLib" | Out-Null
-        Copy-Item (Join-Path $origem 'Monitor.ps1'), (Join-Path $origem 'Monitor.vbs') $etapa -Force
+        Copy-Item (Join-Path $origem 'Monitor.ps1'), (Join-Path $origem 'Monitor.vbs'), (Join-Path $origem 'BarraCliente.ps1') $etapa -Force
         Copy-Item (Join-Path $origem 'MonitorLib\*') "$etapa\MonitorLib" -Force
     }
     Remove-Item $log -ErrorAction SilentlyContinue
@@ -309,7 +400,7 @@ if (-not `$$instalar) {
     exit 0
 }
 New-Item -ItemType Directory -Force '$dest\MonitorLib' | Out-Null
-Copy-Item '$etapa\Monitor.ps1', '$etapa\Monitor.vbs' '$dest' -Force
+Copy-Item '$etapa\Monitor.ps1', '$etapa\Monitor.vbs', '$etapa\BarraCliente.ps1' '$dest' -Force
 Copy-Item '$etapa\MonitorLib\*' '$dest\MonitorLib' -Force
 if (-not (Get-Service PawnIO -ErrorAction SilentlyContinue)) {
     `$p = Start-Process '$dest\MonitorLib\PawnIO_setup.exe' -ArgumentList '-install', '-silent' -Wait -PassThru
@@ -334,6 +425,7 @@ Out-Log 'Monitor: tarefa OLGA_Monitor criada e iniciada (elevada, no logon).'
 }
 
 function Install-Item([string]$nome) {
+    if ($nome -eq 'IconesVisiveis') { Install-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $true; return }
     if ($nome -eq 'BarraLimpa') { Install-BarraLimpa; return }
     if ($nome -eq 'DetalhesPastas') { Install-DetalhesPastas; return }
@@ -363,6 +455,7 @@ function Install-Item([string]$nome) {
 }
 
 function Uninstall-Item([string]$nome) {
+    if ($nome -eq 'IconesVisiveis') { Uninstall-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $false; return }
     if ($nome -eq 'BarraLimpa') { Uninstall-BarraLimpa; return }
     if ($nome -eq 'DetalhesPastas') { Uninstall-DetalhesPastas; return }
@@ -442,6 +535,8 @@ if (-not $interativo) {
 # ---------- aplicar ----------
 $log = @()
 $reiniciarBarra = $false
+# na ordem do catalogo (IconesVisiveis por ultimo, com os icones ja abertos)
+$instalar = @($nomes | Where-Object { $instalar -contains $_ })
 foreach ($n in $remover) {
     try { Uninstall-Item $n; $log += "Removido: $n" } catch { $log += "ERRO ao remover ${n}: $($_.Exception.Message)" }
 }

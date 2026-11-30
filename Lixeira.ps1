@@ -125,6 +125,9 @@ $timer.Interval = 3000
 $timer.add_Tick({ Update-Icone })
 $timer.Start()
 
+# Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'Lixeira', 70) } catch { }
+
 [System.Windows.Forms.Application]::Run()
 
 $timer.Stop()

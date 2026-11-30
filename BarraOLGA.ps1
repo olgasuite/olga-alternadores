@@ -1,0 +1,242 @@
+# BarraOLGA.ps1 - barra que desce no topo da tela com os icones OLGA (para quando a bandeja os esconde)
+# Icone da bandeja: clique faz a barra descer; ela sobe sozinha 2,5 s depois que o mouse sai
+# (ou com um clique numa parte vazia dela). Na barra, cada icone funciona como na bandeja:
+# clique esquerdo = mesmo clique; direito = mesmo menu. Os icones chegam vivos (temperatura, VU, Hz...)
+# porque cada alternador, pelo BarraCliente.ps1, manda o proprio icone para ca enquanto a barra existe.
+# Arquivo em ASCII puro.
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+public class OlgaBarItem {
+    public string Nome, Dica = ""; public int Ordem; public IntPtr Janela; public int Pid;
+    public Bitmap Imagem; public DateTime Visto;
+}
+
+public class OlgaBarraForm : Form {
+    [StructLayout(LayoutKind.Sequential)]
+    struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string s);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    const int CEL = 34, ICO = 24, ALT = 40, MARGEM = 8;
+    const double ESPERA = 2.5;   // segundos fora da barra ate ela subir
+    int MSG;
+    Dictionary<string, OlgaBarItem> itens = new Dictionary<string, OlgaBarItem>();
+    List<OlgaBarItem> ordem = new List<OlgaBarItem>();
+    Timer tmr;
+    DateTime ultDentro;
+    int alvoTop, passo = 0;   // animacao: +1 descendo, -1 subindo
+    int sobre = -1, cont = 0;
+    ToolTip dica = new ToolTip();
+    public bool Mostrando { get { return Visible && passo >= 0; } }
+
+    public OlgaBarraForm() {
+        Text = "OLGA_Barra_oculta";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        BackColor = Color.FromArgb(28, 28, 28);
+        MSG = RegisterWindowMessage("OLGA_Barra_Comando");
+        dica.InitialDelay = 300; dica.ShowAlways = true;
+        tmr = new Timer(); tmr.Interval = 20; tmr.Tick += Tick; tmr.Start();
+        // cria a janela ja (escondida) para os alternadores acharem e mandarem os icones
+        CreateHandle();
+    }
+
+    protected override CreateParams CreateParams {
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; }   // fora do Alt+Tab
+    }
+
+    // ---------- recebe os icones (WM_COPYDATA) ----------
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x004A) {
+            try {
+                var cds = (COPYDATASTRUCT)Marshal.PtrToStructure(m.LParam, typeof(COPYDATASTRUCT));
+                if (cds.dwData.ToInt64() == 0x4F4C4741 && cds.cbData > 0) {
+                    var dados = new byte[cds.cbData];
+                    Marshal.Copy(cds.lpData, dados, 0, cds.cbData);
+                    int nl = Array.IndexOf(dados, (byte)10);
+                    var cab = Encoding.UTF8.GetString(dados, 0, nl).Split('\t');
+                    OlgaBarItem it;
+                    if (!itens.TryGetValue(cab[0], out it)) { it = new OlgaBarItem(); it.Nome = cab[0]; itens[cab[0]] = it; }
+                    int.TryParse(cab[1], out it.Ordem);
+                    it.Dica = cab[2];
+                    it.Janela = new IntPtr(long.Parse(cab[3]));
+                    int.TryParse(cab[4], out it.Pid);
+                    using (var ms = new MemoryStream(dados, nl + 1, dados.Length - nl - 1)) using (var b = new Bitmap(ms)) {
+                        var novo = new Bitmap(b);
+                        if (it.Imagem != null) it.Imagem.Dispose();
+                        it.Imagem = novo;
+                    }
+                    it.Visto = DateTime.Now;
+                    Reordenar();
+                    if (Visible) Invalidate();
+                }
+                m.Result = (IntPtr)1;
+            } catch { m.Result = IntPtr.Zero; }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    void Reordenar() {
+        // tira os que fecharam (janela sumiu ou sem noticias ha 10 s)
+        foreach (var k in itens.Keys.ToList()) {
+            var it = itens[k];
+            if (!IsWindow(it.Janela) || (DateTime.Now - it.Visto).TotalSeconds > 10) { if (it.Imagem != null) it.Imagem.Dispose(); itens.Remove(k); }
+        }
+        ordem = itens.Values.OrderBy(x => x.Ordem).ThenBy(x => x.Nome).ToList();
+        int w = Math.Max(150, MARGEM * 2 + ordem.Count * CEL);
+        if (Width != w) { Width = w; Posicionar(false); }
+    }
+
+    // ---------- mostrar / esconder ----------
+    void Posicionar(bool inicio) {
+        var tela = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Height = ALT;
+        Left = tela.Left + (tela.Width - Width) / 2;
+        alvoTop = tela.Top;
+        if (inicio) Top = tela.Top - ALT;
+    }
+
+    public void Mostrar() {
+        Reordenar();
+        Posicionar(!Visible);
+        Text = "OLGA_Barra";
+        if (!Visible) Show();
+        Activate();
+        passo = 1;
+        ultDentro = DateTime.Now.AddSeconds(2);   // da tempo de levar o mouse ate ela
+    }
+    public void Esconder() { if (Visible) passo = -1; }
+    public void Alternar() { if (Mostrando) Esconder(); else Mostrar(); }
+
+    void Tick(object s, EventArgs e) {
+        if (!Visible) return;
+        if (passo == 1) {
+            Top = Math.Min(alvoTop, Top + 8);
+            if (Top >= alvoTop) passo = 0;
+        } else if (passo == -1) {
+            Top -= 8;
+            if (Top <= alvoTop - ALT) { Hide(); Text = "OLGA_Barra_oculta"; passo = 0; sobre = -1; }
+            return;
+        }
+        var r = Bounds; r.Inflate(6, 6);
+        if (r.Contains(Cursor.Position)) ultDentro = DateTime.Now;
+        else if ((DateTime.Now - ultDentro).TotalSeconds > ESPERA) Esconder();
+        if (++cont % 25 == 0) { Reordenar(); Invalidate(); }   // a cada ~0,5 s
+    }
+
+    // ---------- desenho ----------
+    int Celula(Point p) {
+        int i = (p.X - MARGEM) / CEL;
+        if (p.X < MARGEM || i < 0 || i >= ordem.Count || p.Y < 3 || p.Y > ALT - 3) return -1;
+        return i;
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using (var p = new Pen(Color.FromArgb(70, 70, 70))) g.DrawRectangle(p, 0, -1, Width - 1, Height);
+        using (var p = new Pen(Color.FromArgb(255, 150, 30), 2)) g.DrawLine(p, 1, Height - 1, Width - 2, Height - 1);
+        if (ordem.Count == 0) {
+            TextRenderer.DrawText(g, "nenhum icone OLGA aberto", Font, ClientRectangle, Color.FromArgb(150, 150, 150),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        for (int i = 0; i < ordem.Count; i++) {
+            var it = ordem[i];
+            var cel = new Rectangle(MARGEM + i * CEL, 3, CEL - 2, ALT - 7);
+            if (i == sobre) using (var b = new SolidBrush(Color.FromArgb(58, 58, 58))) g.FillRectangle(b, cel);
+            if (it.Imagem != null)
+                g.DrawImage(it.Imagem, new Rectangle(cel.X + (cel.Width - ICO) / 2, cel.Y + (cel.Height - ICO) / 2, ICO, ICO));
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        int c = Celula(e.Location);
+        if (c != sobre) {
+            sobre = c; Invalidate();
+            dica.SetToolTip(this, c >= 0 ? ordem[c].Dica : "");
+        }
+        Cursor = c >= 0 ? Cursors.Hand : Cursors.Default;
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sobre = -1; Invalidate(); }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        int c = Celula(e.Location);
+        if (c < 0) { Esconder(); return; }   // clique numa parte vazia: a barra sobe
+        var it = ordem[c];
+        try { AllowSetForegroundWindow(it.Pid); } catch { }
+        PostMessage(it.Janela, MSG, (IntPtr)(e.Button == MouseButtons.Right ? 2 : 1), IntPtr.Zero);
+        ultDentro = DateTime.Now.AddSeconds(3);   // menus e janelas abertas pelo icone: nao subir na hora
+    }
+}
+'@
+
+# uma instancia so
+$mutex = New-Object System.Threading.Mutex($false, 'Local\OLGA_BarraOLGA')
+if (-not $mutex.WaitOne(0)) { exit }
+
+# icone: tela com uma barrinha laranja no topo e tres pontos
+function New-IconeBarra {
+    $bmp = New-Object System.Drawing.Bitmap 32, 32
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $azul = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(0, 120, 215)), 3
+    $g.DrawRectangle($azul, 2, 4, 28, 24)
+    $lar = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 140, 0))
+    $g.FillRectangle($lar, 4, 6, 25, 8)
+    $branco = [System.Drawing.Brushes]::White
+    foreach ($x in 9, 15, 21) { $g.FillEllipse($branco, $x, 8, 4, 4) }
+    $azul.Dispose(); $lar.Dispose(); $g.Dispose()
+    $h = $bmp.GetHicon(); $bmp.Dispose()
+    return $h
+}
+
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$hIcone = New-IconeBarra
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$tray.Icon = [System.Drawing.Icon]::FromHandle($hIcone)
+$tray.Text = 'Barra OLGA (clique: mostra os icones OLGA no topo da tela)'
+$barra = New-Object OlgaBarraForm
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miMostrar = $menu.Items.Add('Mostrar barra no topo')
+[void]$menu.Items.Add('-')
+$miSair = $menu.Items.Add('Sair')
+$miMostrar.add_Click({ $barra.Mostrar() })
+$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
+$tray.ContextMenuStrip = $menu
+$tray.add_MouseClick({
+    param($s, $e)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.Alternar() }
+})
+$tray.Visible = $true
+
+[System.Windows.Forms.Application]::Run()
+
+$tray.Visible = $false
+$tray.Dispose()
+Add-Type -Name OlgaBarDI -Namespace '' -MemberDefinition '[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);'
+[void][OlgaBarDI]::DestroyIcon($hIcone)
+$mutex.ReleaseMutex()
