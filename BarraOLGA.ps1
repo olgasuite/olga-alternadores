@@ -1,6 +1,7 @@
 # BarraOLGA.ps1 - barra que desce no topo da tela com os icones OLGA (para quando a bandeja os esconde)
 # Icone da bandeja: clique faz a barra descer; ela sobe sozinha 2,5 s depois que o mouse sai
-# (ou com um clique numa parte vazia dela). Na barra, cada icone funciona como na bandeja:
+# (ou com um clique numa parte vazia dela). Tambem desce ao parar o mouse 0,4 s na borda de cima
+# do monitor principal, no meio (onde a barra aparece). Sempre no monitor principal. Na barra, cada icone funciona como na bandeja:
 # clique esquerdo = mesmo clique; direito = mesmo menu. Os icones chegam vivos (temperatura, VU, Hz...)
 # porque cada alternador, pelo BarraCliente.ps1, manda o proprio icone para ca enquanto a barra existe.
 # Arquivo em ASCII puro.
@@ -105,8 +106,9 @@ public class OlgaBarraForm : Form {
     }
 
     // ---------- mostrar / esconder ----------
+    // sempre no monitor principal
     void Posicionar(bool inicio) {
-        var tela = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var tela = Screen.PrimaryScreen.WorkingArea;
         Height = ALT;
         Left = tela.Left + (tela.Width - Width) / 2;
         alvoTop = tela.Top;
@@ -125,8 +127,24 @@ public class OlgaBarraForm : Form {
     public void Esconder() { if (Visible) passo = -1; }
     public void Alternar() { if (Mostrando) Esconder(); else Mostrar(); }
 
+    // escondida: mouse parado 0,4 s na borda de cima do monitor principal, na faixa da barra, faz ela descer
+    // (o proprio icone da Barra OLGA tambem fica atras da setinha ^ da bandeja)
+    DateTime naBorda = DateTime.MinValue;
+    bool BordaQuente() {
+        var p = Cursor.Position;
+        var b = Screen.PrimaryScreen.Bounds;
+        int larg = Math.Max(Width, 260);
+        int x0 = b.Left + (b.Width - larg) / 2;
+        return p.Y <= b.Top + 1 && p.Y >= b.Top - 1 && p.X >= x0 && p.X <= x0 + larg && (Control.MouseButtons == MouseButtons.None);
+    }
+
     void Tick(object s, EventArgs e) {
-        if (!Visible) return;
+        if (!Visible) {
+            if (!BordaQuente()) { naBorda = DateTime.MinValue; return; }
+            if (naBorda == DateTime.MinValue) naBorda = DateTime.Now;
+            else if ((DateTime.Now - naBorda).TotalMilliseconds >= 400) { naBorda = DateTime.MinValue; Mostrar(); }
+            return;
+        }
         if (passo == 1) {
             Top = Math.Min(alvoTop, Top + 8);
             if (Top >= alvoTop) passo = 0;
