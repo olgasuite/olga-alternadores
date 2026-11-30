@@ -1,8 +1,10 @@
 # BarraOLGA.ps1 - barra que desce no topo da tela com os icones OLGA (para quando a bandeja os esconde)
-# Icone da bandeja: clique faz a barra descer; ela sobe sozinha 2,5 s depois que o mouse sai
-# (ou com um clique numa parte vazia dela, ou no botao de recolher). Tambem desce ao pousar o mouse
-# (parado 0,5 s) no lugar onde ela fica: topo do monitor principal, no meio. Sempre no monitor principal.
-# O menu do icone desliga/religa esse aparecer pelo mouse. Na barra, cada icone funciona como na bandeja:
+# Estados (sempre no topo do monitor principal, no meio):
+#  - aberta: some sozinha 2,5 s depois que o mouse sai, ou com clique numa parte vazia
+#  - recolhida (botao seta): volta ao pousar o mouse (parado 0,5 s) no lugar dela
+#  - desativada (botao x): some e nao volta com o mouse
+#  - fixa (clique direito na parte vazia > Fixar): nao some sozinha; so pelos botoes; ja abre no logon
+# Icone da bandeja: barra ativa -> desativa; desativada -> reativa e mostra. Estados salvos no registro. Na barra, cada icone funciona como na bandeja:
 # clique esquerdo = mesmo clique; direito = mesmo menu. Os icones chegam vivos (temperatura, VU, Hz...)
 # porque cada alternador, pelo BarraCliente.ps1, manda o proprio icone para ca enquanto a barra existe.
 # Arquivo em ASCII puro.
@@ -34,16 +36,30 @@ public class OlgaBarraForm : Form {
 
     const int CEL = 34, ICO = 24, ALT = 40, MARGEM = 8, BTN = 28;
     const string REG = @"Software\OLGA\BarraOLGA";
-    // borda de cima chama a barra? (botao de desligar na barra; o icone da bandeja religa)
+    // estados: ATIVA (aberta, ou recolhida = volta ao pousar o mouse no lugar dela) e DESATIVADA
+    // (some e nao volta com o mouse; o icone da bandeja reativa). Fica salvo no registro.
     public bool BordaAtiva = true;
-    Rectangle btnDesligar = Rectangle.Empty;
-    bool sobreBtn = false;
+    Rectangle btnRecolher = Rectangle.Empty, btnDesativar = Rectangle.Empty;
+    int sobreBtn = 0;   // 1 = recolher, 2 = desativar
     public void DefinirBorda(bool sim) {
         BordaAtiva = sim;
         try { var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG); k.SetValue("Borda", sim ? "1" : "0"); k.Close(); } catch { }
     }
-    // botao de recolher: so esconde (pousar o mouse no lugar dela traz de volta)
-    public void Desativar() { Esconder(); }
+    // FIXA (4o estado): nao some sozinha nem com clique na parte vazia; so pelos botoes. Fica salvo.
+    public bool Fixa = false;
+    public void DefinirFixa(bool sim) {
+        Fixa = sim;
+        try { var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG); k.SetValue("Fixa", sim ? "1" : "0"); k.Close(); } catch { }
+        if (sim && !Mostrando) Mostrar();
+        Invalidate();
+    }
+    ContextMenuStrip menuBarra;
+    ToolStripMenuItem miFixa;
+    public void Recolher() { Esconder(); }                       // volta ao pousar o mouse
+    public void Desativar() { DefinirBorda(false); Esconder(); }  // so o icone da bandeja reativa
+    public void Reativar() { DefinirBorda(true); Mostrar(); }
+    // clique no icone da bandeja: ativa -> desativa; desativada -> reativa (e mostra)
+    public void CliqueIcone() { if (BordaAtiva) Desativar(); else Reativar(); }
     const double ESPERA = 2.5;   // segundos fora da barra ate ela subir
     int MSG;
     Dictionary<string, OlgaBarItem> itens = new Dictionary<string, OlgaBarItem>();
@@ -65,7 +81,18 @@ public class OlgaBarraForm : Form {
         BackColor = Color.FromArgb(28, 28, 28);
         MSG = RegisterWindowMessage("OLGA_Barra_Comando");
         dica.InitialDelay = 300; dica.ShowAlways = true;
-        try { var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(REG); if (k != null) { BordaAtiva = (string)k.GetValue("Borda", "1") == "1"; k.Close(); } } catch { }
+        try { var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(REG); if (k != null) { BordaAtiva = (string)k.GetValue("Borda", "1") == "1"; Fixa = (string)k.GetValue("Fixa", "0") == "1"; k.Close(); } } catch { }
+        // menu do clique direito na parte vazia da barra
+        menuBarra = new ContextMenuStrip();
+        miFixa = new ToolStripMenuItem("Fixar (nao ocultar sozinha)");
+        miFixa.Click += delegate { DefinirFixa(!Fixa); };
+        var miRec = new ToolStripMenuItem("Recolher (volta ao pousar o mouse no lugar dela)");
+        miRec.Click += delegate { Recolher(); };
+        var miDes = new ToolStripMenuItem("Desativar (o icone da Barra OLGA na bandeja reativa)");
+        miDes.Click += delegate { Desativar(); };
+        menuBarra.Items.Add(miFixa); menuBarra.Items.Add(new ToolStripSeparator()); menuBarra.Items.Add(miRec); menuBarra.Items.Add(miDes);
+        menuBarra.Opening += delegate { miFixa.Checked = Fixa; };
+        menuBarra.Closed += delegate { ultDentro = DateTime.Now; };
         tmr = new Timer(); tmr.Interval = 20; tmr.Tick += Tick; tmr.Start();
         // cria a janela ja (escondida) para os alternadores acharem e mandarem os icones
         CreateHandle();
@@ -114,7 +141,7 @@ public class OlgaBarraForm : Form {
             if (!IsWindow(it.Janela) || (DateTime.Now - it.Visto).TotalSeconds > 10) { if (it.Imagem != null) it.Imagem.Dispose(); itens.Remove(k); }
         }
         ordem = itens.Values.OrderBy(x => x.Ordem).ThenBy(x => x.Nome).ToList();
-        int w = Math.Max(180, MARGEM * 2 + ordem.Count * CEL + BTN + 6);
+        int w = Math.Max(200, MARGEM * 2 + ordem.Count * CEL + BTN * 2 + 6);
         if (Width != w) { Width = w; Posicionar(false); }
     }
 
@@ -178,7 +205,7 @@ public class OlgaBarraForm : Form {
             return;
         }
         var r = Bounds; r.Inflate(6, 6);
-        if (r.Contains(Cursor.Position)) ultDentro = DateTime.Now;
+        if (r.Contains(Cursor.Position) || Fixa || menuBarra.Visible) ultDentro = DateTime.Now;
         else if ((DateTime.Now - ultDentro).TotalSeconds > ESPERA) Esconder();
         if (++cont % 25 == 0) { Reordenar(); Invalidate(); }   // a cada ~0,5 s
     }
@@ -197,17 +224,27 @@ public class OlgaBarraForm : Form {
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         using (var p = new Pen(Color.FromArgb(70, 70, 70))) g.DrawRectangle(p, 0, -1, Width - 1, Height);
         using (var p = new Pen(Color.FromArgb(255, 150, 30), 2)) g.DrawLine(p, 1, Height - 1, Width - 2, Height - 1);
-        // botao de recolher (seta para cima encostada num traco) na ponta direita
-        btnDesligar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
-        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnDesligar.X - 4, 8, btnDesligar.X - 4, ALT - 9);
-        if (sobreBtn) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnDesligar);
-        using (var p = new Pen(sobreBtn ? Color.White : Color.FromArgb(170, 170, 170), 2f)) {
+        // fixa: pontinho laranja na ponta esquerda
+        if (Fixa) using (var b = new SolidBrush(Color.FromArgb(255, 150, 30))) g.FillEllipse(b, 2, ALT / 2 - 3, 5, 5);
+        // na ponta direita: recolher (seta para cima num traco) e desativar (x)
+        btnDesativar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
+        btnRecolher = new Rectangle(btnDesativar.X - BTN, 7, BTN - 4, ALT - 15);
+        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnRecolher.X - 4, 8, btnRecolher.X - 4, ALT - 9);
+        if (sobreBtn == 1) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnRecolher);
+        if (sobreBtn == 2) using (var b = new SolidBrush(Color.FromArgb(75, 55, 55))) g.FillRectangle(b, btnDesativar);
+        using (var p = new Pen(sobreBtn == 1 ? Color.White : Color.FromArgb(170, 170, 170), 2f)) {
             p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-            int cx = btnDesligar.X + btnDesligar.Width / 2, cy = btnDesligar.Y + btnDesligar.Height / 2;
+            int cx = btnRecolher.X + btnRecolher.Width / 2, cy = btnRecolher.Y + btnRecolher.Height / 2;
             g.DrawLine(p, cx - 7, cy - 7, cx + 7, cy - 7);   // traco (o topo da tela)
             g.DrawLine(p, cx, cy - 3, cx, cy + 8);           // haste
             g.DrawLine(p, cx - 5, cy + 2, cx, cy - 3);       // ponta da seta
             g.DrawLine(p, cx + 5, cy + 2, cx, cy - 3);
+        }
+        using (var p = new Pen(sobreBtn == 2 ? Color.White : Color.FromArgb(170, 170, 170), 2f)) {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            int cx = btnDesativar.X + btnDesativar.Width / 2, cy = btnDesativar.Y + btnDesativar.Height / 2, r = 6;
+            g.DrawLine(p, cx - r, cy - r, cx + r, cy + r);
+            g.DrawLine(p, cx + r, cy - r, cx - r, cy + r);
         }
         if (ordem.Count == 0) {
             TextRenderer.DrawText(g, "nenhum icone OLGA aberto", Font, new Rectangle(0, 0, Width - BTN - 8, Height), Color.FromArgb(150, 150, 150),
@@ -226,20 +263,25 @@ public class OlgaBarraForm : Form {
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         int c = Celula(e.Location);
-        bool nb = btnDesligar.Contains(e.Location);
+        int nb = btnRecolher.Contains(e.Location) ? 1 : btnDesativar.Contains(e.Location) ? 2 : 0;
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
-            dica.SetToolTip(this, nb ? "Recolher a barra (pousar o mouse aqui em cima traz de volta)" : c >= 0 ? ordem[c].Dica : "");
+            dica.SetToolTip(this, nb == 1 ? "Recolher (pousar o mouse aqui em cima traz de volta)"
+                : nb == 2 ? "Desativar a barra (nao volta com o mouse; o icone da Barra OLGA na bandeja reativa)"
+                : c >= 0 ? ordem[c].Dica : "");
         }
-        Cursor = c >= 0 || nb ? Cursors.Hand : Cursors.Default;
+        Cursor = c >= 0 || nb > 0 ? Cursors.Hand : Cursors.Default;
     }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sobre = -1; sobreBtn = false; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sobre = -1; sobreBtn = 0; Invalidate(); }
 
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
-        if (btnDesligar.Contains(e.Location)) { Desativar(); return; }
         int c = Celula(e.Location);
-        if (c < 0) { Esconder(); return; }   // clique numa parte vazia: a barra sobe
+        // direito fora dos icones (parte vazia ou botoes): menu da barra (fixar, recolher, desativar)
+        if (e.Button == MouseButtons.Right && c < 0) { menuBarra.Show(this, e.Location); return; }
+        if (btnRecolher.Contains(e.Location)) { Recolher(); return; }
+        if (btnDesativar.Contains(e.Location)) { Desativar(); return; }
+        if (c < 0) { if (!Fixa) Esconder(); return; }   // clique numa parte vazia: a barra sobe (se nao estiver fixa)
         var it = ordem[c];
         try { AllowSetForegroundWindow(it.Pid); } catch { }
         PostMessage(it.Janela, MSG, (IntPtr)(e.Button == MouseButtons.Right ? 2 : 1), IntPtr.Zero);
@@ -278,20 +320,24 @@ $barra = New-Object OlgaBarraForm
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miMostrar = $menu.Items.Add('Mostrar barra no topo')
-$miBorda = $menu.Items.Add('Aparecer ao pousar o mouse no lugar dela')
+$miBorda = $menu.Items.Add('Barra ativa (volta ao pousar o mouse no lugar dela)')
+$miFixa = $menu.Items.Add('Fixar (nao ocultar sozinha)')
+$miFixa.add_Click({ if (-not $barra.BordaAtiva) { $barra.Reativar() }; $barra.DefinirFixa(-not $barra.Fixa) })
 [void]$menu.Items.Add('-')
 $miSair = $menu.Items.Add('Sair')
-$miMostrar.add_Click({ $barra.DefinirBorda($true); $barra.Mostrar() })
-$miBorda.add_Click({ $barra.DefinirBorda(-not $barra.BordaAtiva) })
-$menu.add_Opening({ $miBorda.Checked = $barra.BordaAtiva })
+$miMostrar.add_Click({ $barra.Reativar() })
+$miBorda.add_Click({ if ($barra.BordaAtiva) { $barra.Desativar() } else { $barra.Reativar() } })
+$menu.add_Opening({ $miBorda.Checked = $barra.BordaAtiva; $miFixa.Checked = $barra.Fixa })
 $miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)
-    # clicar no icone tambem religa a barra (se foi desligada pelo botao dela)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.DefinirBorda($true); $barra.Alternar() }
+    # clique no icone: barra ativa (aberta ou recolhida) -> desativa; desativada -> reativa e mostra
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.CliqueIcone() }
 })
 $tray.Visible = $true
+# fixa e ativa: ja abre com a barra no topo
+if ($barra.Fixa -and $barra.BordaAtiva) { $barra.Mostrar() }
 
 [System.Windows.Forms.Application]::Run()
 
