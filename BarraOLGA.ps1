@@ -1,7 +1,8 @@
 # BarraOLGA.ps1 - barra que desce no topo da tela com os icones OLGA (para quando a bandeja os esconde)
 # Icone da bandeja: clique faz a barra descer; ela sobe sozinha 2,5 s depois que o mouse sai
-# (ou com um clique numa parte vazia dela). Tambem desce ao parar o mouse 0,4 s na borda de cima
-# do monitor principal, no meio (onde a barra aparece). Sempre no monitor principal. Na barra, cada icone funciona como na bandeja:
+# (ou com um clique numa parte vazia dela, ou no botao de recolher). Tambem desce ao pousar o mouse
+# (parado 0,5 s) no lugar onde ela fica: topo do monitor principal, no meio. Sempre no monitor principal.
+# O menu do icone desliga/religa esse aparecer pelo mouse. Na barra, cada icone funciona como na bandeja:
 # clique esquerdo = mesmo clique; direito = mesmo menu. Os icones chegam vivos (temperatura, VU, Hz...)
 # porque cada alternador, pelo BarraCliente.ps1, manda o proprio icone para ca enquanto a barra existe.
 # Arquivo em ASCII puro.
@@ -41,7 +42,8 @@ public class OlgaBarraForm : Form {
         BordaAtiva = sim;
         try { var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG); k.SetValue("Borda", sim ? "1" : "0"); k.Close(); } catch { }
     }
-    public void Desativar() { DefinirBorda(false); Esconder(); }
+    // botao de recolher: so esconde (pousar o mouse no lugar dela traz de volta)
+    public void Desativar() { Esconder(); }
     const double ESPERA = 2.5;   // segundos fora da barra ate ela subir
     int MSG;
     Dictionary<string, OlgaBarItem> itens = new Dictionary<string, OlgaBarItem>();
@@ -135,25 +137,36 @@ public class OlgaBarraForm : Form {
         passo = 1;
         ultDentro = DateTime.Now.AddSeconds(2);   // da tempo de levar o mouse ate ela
     }
-    public void Esconder() { if (Visible) passo = -1; }
+    // depois de esconder, o mouse precisa sair do lugar da barra antes de ela poder voltar
+    // (senao recolher com o mouse em cima faria ela descer de novo na hora)
+    bool precisaSair = false;
+    public void Esconder() { if (Visible) { passo = -1; precisaSair = true; } }
     public void Alternar() { if (Mostrando) Esconder(); else Mostrar(); }
 
     // escondida: mouse parado 0,4 s na borda de cima do monitor principal, na faixa da barra, faz ela descer
     // (o proprio icone da Barra OLGA tambem fica atras da setinha ^ da bandeja)
+    // escondida: mouse PARADO 0,5 s no lugar onde a barra fica (topo do monitor principal, no meio,
+    // na largura e altura da barra) faz ela descer. Passar o mouse por ali sem parar nao chama.
     DateTime naBorda = DateTime.MinValue;
-    bool BordaQuente() {
+    Point ultPos = Point.Empty;
+    bool NoLugarDaBarra() {
         var p = Cursor.Position;
-        var b = Screen.PrimaryScreen.Bounds;
-        int larg = Math.Max(Width, 260);
-        int x0 = b.Left + (b.Width - larg) / 2;
-        return p.Y <= b.Top + 1 && p.Y >= b.Top - 1 && p.X >= x0 && p.X <= x0 + larg && (Control.MouseButtons == MouseButtons.None);
+        var t = Screen.PrimaryScreen.WorkingArea;
+        int larg = Math.Max(Width, 180);
+        int x0 = t.Left + (t.Width - larg) / 2;
+        return p.Y >= t.Top - 2 && p.Y < t.Top + ALT && p.X >= x0 && p.X <= x0 + larg && Control.MouseButtons == MouseButtons.None;
     }
 
     void Tick(object s, EventArgs e) {
         if (!Visible) {
-            if (!BordaAtiva || !BordaQuente()) { naBorda = DateTime.MinValue; return; }
+            var p = Cursor.Position;
+            bool parado = Math.Abs(p.X - ultPos.X) <= 3 && Math.Abs(p.Y - ultPos.Y) <= 3;
+            if (!parado) ultPos = p;
+            bool noLugar = NoLugarDaBarra();
+            if (!noLugar) precisaSair = false;
+            if (!BordaAtiva || !noLugar || precisaSair || !parado) { naBorda = DateTime.MinValue; return; }
             if (naBorda == DateTime.MinValue) naBorda = DateTime.Now;
-            else if ((DateTime.Now - naBorda).TotalMilliseconds >= 400) { naBorda = DateTime.MinValue; Mostrar(); }
+            else if ((DateTime.Now - naBorda).TotalMilliseconds >= 500) { naBorda = DateTime.MinValue; Mostrar(); }
             return;
         }
         if (passo == 1) {
@@ -216,7 +229,7 @@ public class OlgaBarraForm : Form {
         bool nb = btnDesligar.Contains(e.Location);
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
-            dica.SetToolTip(this, nb ? "Recolher a barra (deixa de aparecer ao encostar no topo; o icone da Barra OLGA na bandeja traz de volta)" : c >= 0 ? ordem[c].Dica : "");
+            dica.SetToolTip(this, nb ? "Recolher a barra (pousar o mouse aqui em cima traz de volta)" : c >= 0 ? ordem[c].Dica : "");
         }
         Cursor = c >= 0 || nb ? Cursors.Hand : Cursors.Default;
     }
@@ -265,7 +278,7 @@ $barra = New-Object OlgaBarraForm
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miMostrar = $menu.Items.Add('Mostrar barra no topo')
-$miBorda = $menu.Items.Add('Aparecer ao encostar o mouse no topo')
+$miBorda = $menu.Items.Add('Aparecer ao pousar o mouse no lugar dela')
 [void]$menu.Items.Add('-')
 $miSair = $menu.Items.Add('Sair')
 $miMostrar.add_Click({ $barra.DefinirBorda($true); $barra.Mostrar() })
