@@ -184,14 +184,17 @@ public class OlgaBarraForm : Form {
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         using (var p = new Pen(Color.FromArgb(70, 70, 70))) g.DrawRectangle(p, 0, -1, Width - 1, Height);
         using (var p = new Pen(Color.FromArgb(255, 150, 30), 2)) g.DrawLine(p, 1, Height - 1, Width - 2, Height - 1);
-        // botao de desligar (simbolo liga/desliga) na ponta direita
+        // botao de recolher (seta para cima encostada num traco) na ponta direita
         btnDesligar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
         using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnDesligar.X - 4, 8, btnDesligar.X - 4, ALT - 9);
-        if (sobreBtn) using (var b = new SolidBrush(Color.FromArgb(90, 35, 35))) g.FillRectangle(b, btnDesligar);
-        using (var p = new Pen(sobreBtn ? Color.FromArgb(255, 120, 120) : Color.FromArgb(160, 160, 160), 2f)) {
-            int cx = btnDesligar.X + btnDesligar.Width / 2, cy = btnDesligar.Y + btnDesligar.Height / 2 + 1, r = 6;
-            g.DrawArc(p, cx - r, cy - r, 2 * r, 2 * r, -60, 300);
-            g.DrawLine(p, cx, cy - r - 2, cx, cy - 1);
+        if (sobreBtn) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnDesligar);
+        using (var p = new Pen(sobreBtn ? Color.White : Color.FromArgb(170, 170, 170), 2f)) {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            int cx = btnDesligar.X + btnDesligar.Width / 2, cy = btnDesligar.Y + btnDesligar.Height / 2;
+            g.DrawLine(p, cx - 7, cy - 7, cx + 7, cy - 7);   // traco (o topo da tela)
+            g.DrawLine(p, cx, cy - 3, cx, cy + 8);           // haste
+            g.DrawLine(p, cx - 5, cy + 2, cx, cy - 3);       // ponta da seta
+            g.DrawLine(p, cx + 5, cy + 2, cx, cy - 3);
         }
         if (ordem.Count == 0) {
             TextRenderer.DrawText(g, "nenhum icone OLGA aberto", Font, new Rectangle(0, 0, Width - BTN - 8, Height), Color.FromArgb(150, 150, 150),
@@ -213,7 +216,7 @@ public class OlgaBarraForm : Form {
         bool nb = btnDesligar.Contains(e.Location);
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
-            dica.SetToolTip(this, nb ? "Desligar a barra (para de aparecer no topo; o icone da Barra OLGA na bandeja religa)" : c >= 0 ? ordem[c].Dica : "");
+            dica.SetToolTip(this, nb ? "Recolher a barra (deixa de aparecer ao encostar no topo; o icone da Barra OLGA na bandeja traz de volta)" : c >= 0 ? ordem[c].Dica : "");
         }
         Cursor = c >= 0 || nb ? Cursors.Hand : Cursors.Default;
     }
