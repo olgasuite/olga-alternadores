@@ -336,6 +336,8 @@ $tray.add_MouseClick({
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { $barra.CliqueIcone() }
 })
 $tray.Visible = $true
+# o proprio icone da Barra OLGA tambem aparece na barra (primeiro, a esquerda), com o mesmo clique e menu
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'BarraOLGA', 5) } catch { }
 # fixa e ativa: ja abre com a barra no topo
 if ($barra.Fixa -and $barra.BordaAtiva) { $barra.Mostrar() }
 
