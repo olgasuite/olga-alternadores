@@ -173,42 +173,57 @@ public class RtCaptura {
     }
 
     public void Rodar() {
-        DateTime proximo = DateTime.MinValue, janela = DateTime.Now;
+        DateTime proximo = DateTime.Now, janela = DateTime.Now;
         int quadros = 0;
+        bool pendente = false;
         while (!Parar) {
             // janela recolhida: solta a captura (a GPU nao trabalha a toa)
             if (Pausado) { if (dup != IntPtr.Zero) { Liberar(); SetStatus("pausado"); } Thread.Sleep(200); continue; }
             if (dup != IntPtr.Zero && Alvo != alvoAtual) Liberar();
             if (dup == IntPtr.Zero) {
+                pendente = false;
                 if (!Iniciar()) { Thread.Sleep(1000); continue; }
             }
             int fps = Math.Max(1, Math.Min(60, Fps));
-            DateTime agora = DateTime.Now;
-            // pedido >= Hz do projetor: pega todo quadro, sem esperar
-            if (agora < proximo && fps < hzTela - 0.5) Thread.Sleep(proximo - agora);
+            double intervalo = 1000.0 / fps;
+            // pedido >= Hz do projetor: entrega todo quadro
+            bool limitar = fps < hzTela - 0.5;
+            // Nunca dorme antes de pegar: o DXGI junta as mudancas acumuladas numa so, e com o projetor a 60 Hz
+            // um filme 24p muda em 33/50 ms alternados (3:2) -> dormir perdia quadros (21-23/24 no NITRO 5).
+            // Pega toda mudanca (copia so na GPU, barato) e entrega quando chega perto da agenda (tolerancia 40%);
+            // se a ultima mudanca ficou guardada (pendente), entrega no horario mesmo sem mudanca nova.
+            DateTime limite = proximo.AddMilliseconds(-0.4 * intervalo);
+            uint espera = 250;
+            if (pendente) espera = (uint)Math.Max(0, Math.Min(250, (limite - DateTime.Now).TotalMilliseconds));
 
             IntPtr res;
-            int hr = fAcq(dup, 250, info, out res);
-            if (hr == WAIT_TIMEOUT) { MedirFps(ref quadros, ref janela); continue; }
-            if (hr < 0) { Liberar(); SetStatus(hr == ACCESS_LOST ? "reconectando" : "captura 0x" + hr.ToString("X8")); Thread.Sleep(300); continue; }
+            int hr = fAcq(dup, espera, info, out res);
+            if (hr == WAIT_TIMEOUT) {
+                if (!(pendente && DateTime.Now >= limite)) { MedirFps(ref quadros, ref janela); continue; }
+            } else {
+                if (hr < 0) { Liberar(); SetStatus(hr == ACCESS_LOST ? "reconectando" : "captura 0x" + hr.ToString("X8")); Thread.Sleep(300); continue; }
 
-            bool novo = Marshal.ReadInt64(info, 0) != 0 || !temImagem;
-            bool ok = true;
-            if (novo) {
-                IntPtr tex;
-                ok = Marshal.QueryInterface(res, ref IID_Tex2D, out tex) >= 0;
-                if (ok) {
-                    RtTexDesc td;
-                    Fn<dTexDesc>(tex, 10)(tex, out td);
-                    ok = PrepararTexturas(td.Width, td.Height);
-                    if (ok) fCopy(ctx, mipTex, 0, 0, 0, 0, tex, 0, IntPtr.Zero);
-                    Marshal.Release(tex);
+                bool novo = Marshal.ReadInt64(info, 0) != 0 || !temImagem;
+                bool ok = true;
+                if (novo) {
+                    IntPtr tex;
+                    ok = Marshal.QueryInterface(res, ref IID_Tex2D, out tex) >= 0;
+                    if (ok) {
+                        RtTexDesc td;
+                        Fn<dTexDesc>(tex, 10)(tex, out td);
+                        ok = PrepararTexturas(td.Width, td.Height);
+                        if (ok) fCopy(ctx, mipTex, 0, 0, 0, 0, tex, 0, IntPtr.Zero);
+                        Marshal.Release(tex);
+                    }
                 }
+                Marshal.Release(res);
+                fRelFrame(dup);
+                if (!ok) { Liberar(); pendente = false; SetStatus("falha nas texturas"); Thread.Sleep(500); continue; }
+                if (novo) pendente = true;
+                if (!pendente) continue;
+                if (limitar && temImagem && DateTime.Now < limite) continue;
             }
-            Marshal.Release(res);
-            fRelFrame(dup);
-            if (!ok) { Liberar(); SetStatus("falha nas texturas"); Thread.Sleep(500); continue; }
-            if (!novo) continue;
+            pendente = false;
 
             fGen(ctx, srv);
             fCopy(ctx, stag, 0, 0, 0, 0, mipTex, nivel, IntPtr.Zero);
@@ -225,8 +240,9 @@ public class RtCaptura {
                 quadros++;
                 if (AoQuadro != null) AoQuadro(bmp); else bmp.Dispose();
             }
-            // folga de 8 ms: com o projetor a 24 Hz e 24 qps pedidos, nao perde quadro por atraso de agenda
-            proximo = DateTime.Now.AddMilliseconds(Math.Max(0, 1000.0 / fps - 8));
+            // agenda em ritmo fixo (proximo += intervalo); atrasada (tela parada, pausa) recomeca de agora
+            DateTime agora = DateTime.Now, porRitmo = proximo.AddMilliseconds(intervalo);
+            proximo = porRitmo < agora ? agora.AddMilliseconds(intervalo) : porRitmo;
             MedirFps(ref quadros, ref janela);
         }
         Liberar();

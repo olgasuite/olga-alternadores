@@ -8,7 +8,8 @@
 # O estado anterior fica em HKCU\Software\OLGA\ModoSessao; se o script abrir com Ligado=1 sobrando
 # (queda ou reboot no meio), restaura tudo antes de comecar.
 # Menu: "Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia" (liga quando um player entra em
-# tela cheia; se ligou sozinho, desliga quando o player fecha ou fica 5 min sem tela cheia) e pausar/retomar o Windows Update (UAC).
+# tela cheia; se ligou sozinho, desliga quando o player fecha ou fica 5 min sem tela cheia; desligado a mao com o
+# player em tela cheia, so religa depois que ele sair da tela cheia e entrar de novo) e pausar/retomar o Windows Update (UAC).
 # Trava do mouse (era o TravaMouse): com o modo ligado, o ponteiro fica preso na tela escolhida (padrao: a
 # principal), reaplicando a cada 150 ms se o Windows soltar; Ctrl+Alt+Del solta em emergencia. Submenu
 # "Trava do mouse": travar junto com o modo sessao (padrao), travar agora sem o modo, tela e "esconder o
@@ -16,6 +17,8 @@
 # UAC: com o modo ligado, o pedido de administrador aparece como janela comum na tela principal, sem escurecer
 # as telas (a area de trabalho segura congelava o video no projetor); desligar devolve. Precisa da tarefa
 # OLGA_SessaoUAC, que o instalar.ps1 cria (um UAC na instalacao).
+# Janelas: com o modo ligado, janela comum que abrir ou ja estiver em outra tela (o projetor) vai para a tela da
+# trava, mantendo o tamanho e o maximizado; players e janelas OLGA ficam. Item do menu desliga (JanelasForaProjetor).
 # Icone: play branco em circulo vermelho (ligado) / play cinza em contorno (desligado); cadeadinho laranja
 # no canto quando o mouse esta preso.
 # -Restaurar: so devolve o estado salvo e sai (usado pelo instalar.ps1 ao desinstalar).
@@ -269,6 +272,163 @@ public static class OlgaSessaoTrava {
 # seguranca: se uma execucao anterior caiu com o ponteiro escondido, ele volta aqui
 [OlgaSessaoTrava]::RestaurarPonteiro()
 
+# ---- janelas fora do projetor: com o modo ligado, janela comum que abrir (ou ja estiver) em outra tela
+# vai para a tela da trava (a principal, por padrao). Ficam onde estao: players, janelas OLGA (WinForms do
+# PowerShell), barras, menus, dicas e janelas de ferramenta. Evento do Windows (na hora) + varredura 150 ms.
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class OlgaSessaoJanelas {
+    public struct RECT { public int L, T, R, B; }
+    public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT minPos, maxPos; public RECT normal; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+    delegate void WinEventProc(IntPtr hook, uint ev, IntPtr h, int idObj, int idChild, uint thr, uint t);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    delegate bool MonProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr mod, WinEventProc p, uint pid, uint thr, uint flags);
+    [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr h);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonProc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+    [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+
+    static readonly string[] CLASSES_FORA = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow", "#32768", "tooltips_class32", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
+        "XamlExplorerHostIslandWindow", "ForegroundStaging", "MultitaskingViewFrame", "TaskListThumbnailWnd", "Credential Dialog Xaml Host" };
+    static WinEventProc proc;
+    static List<IntPtr> hooks = new List<IntPtr>();
+    static Dictionary<IntPtr, int> tentativas = new Dictionary<IntPtr, int>();
+    static Dictionary<uint, string> nomes = new Dictionary<uint, string>();
+    static HashSet<string> livres = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    static string alvoDev;
+    public static int Movidas;
+    public static string Ultima = "";
+
+    public static bool Ativo { get { return alvoDev != null; } }
+
+    public static void Ligar(string dev, string[] processosLivres) {
+        alvoDev = dev ?? "";
+        livres.Clear();
+        if (processosLivres != null) foreach (var p in processosLivres) livres.Add(p);
+        tentativas.Clear(); nomes.Clear();
+        if (hooks.Count == 0) {
+            proc = Evento;
+            // primeiro plano, fim de mover/redimensionar, restaurar do minimizado, janela aparecendo
+            foreach (uint ev in new uint[] { 0x0003, 0x000B, 0x0017, 0x8002 })
+                hooks.Add(SetWinEventHook(ev, ev, IntPtr.Zero, proc, 0, 0, 0x0002));   // fora do processo, nao o proprio
+        }
+        Varrer();
+    }
+
+    public static void Desligar() {
+        foreach (var h in hooks) if (h != IntPtr.Zero) UnhookWinEvent(h);
+        hooks.Clear();
+        alvoDev = null;
+        tentativas.Clear(); nomes.Clear();
+    }
+
+    static void Evento(IntPtr hook, uint ev, IntPtr h, int idObj, int idChild, uint thr, uint t) {
+        if (alvoDev == null || h == IntPtr.Zero || idObj != 0 || idChild != 0) return;
+        try { IntPtr r = GetAncestor(h, 2); Verificar(r != IntPtr.Zero ? r : h); } catch { }
+    }
+
+    public static void Varrer() {
+        if (alvoDev == null) return;
+        EnumWindows(delegate (IntPtr h, IntPtr l) { try { Verificar(h); } catch { } return true; }, IntPtr.Zero);
+    }
+
+    // monitor de destino (tela da trava; se sumiu, a principal) e dados dos monitores
+    static bool Monitor(IntPtr procurado, string dev, out IntPtr hMon, out RECT work, out RECT workPrinc, out RECT monPrinc) {
+        IntPtr achado = IntPtr.Zero, princ = IntPtr.Zero; RECT w = new RECT(), wp = new RECT(), mp = new RECT(), wPrinc = new RECT();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, ref RECT rr, IntPtr l) {
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(mi);
+            if (!GetMonitorInfo(h, ref mi)) return true;
+            if ((mi.dwFlags & 1) != 0) { princ = h; wp = mi.rcWork; mp = mi.rcMonitor; wPrinc = mi.rcWork; }
+            if ((procurado != IntPtr.Zero && h == procurado) || (procurado == IntPtr.Zero && mi.szDevice == dev)) { achado = h; w = mi.rcWork; }
+            return true;
+        }, IntPtr.Zero);
+        if (achado == IntPtr.Zero && procurado == IntPtr.Zero) { achado = princ; w = wPrinc; }
+        hMon = achado; work = w; workPrinc = wp; monPrinc = mp;
+        return achado != IntPtr.Zero;
+    }
+
+    static string NomeProcesso(uint pid) {
+        string n;
+        if (nomes.TryGetValue(pid, out n)) return n;
+        try { n = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { n = ""; }
+        nomes[pid] = n;
+        return n;
+    }
+
+    static void Verificar(IntPtr h) {
+        if (!IsWindowVisible(h) || IsIconic(h)) return;
+        int st = GetWindowLong(h, -16), ex = GetWindowLong(h, -20);
+        if ((st & 0x40000000) != 0) return;            // WS_CHILD
+        if ((ex & 0x80) != 0) return;                  // WS_EX_TOOLWINDOW
+        bool titulo = (st & 0x00C00000) == 0x00C00000; // WS_CAPTION
+        bool app = (ex & 0x00040000) != 0;             // WS_EX_APPWINDOW
+        if (!titulo && !app) return;                   // menus, dicas, popups
+        int cl; if (DwmGetWindowAttribute(h, 14, out cl, 4) == 0 && cl != 0) return;   // escondida pelo DWM
+        RECT r; GetWindowRect(h, out r);
+        if (r.R - r.L < 100 || r.B - r.T < 50) return;
+
+        IntPtr alvo; RECT wDst, wPrinc, mPrinc;
+        if (!Monitor(IntPtr.Zero, alvoDev, out alvo, out wDst, out wPrinc, out mPrinc)) return;
+        IntPtr mon = MonitorFromWindow(h, 2);
+        if (mon == alvo) return;
+
+        var sb = new StringBuilder(256); GetClassName(h, sb, 256);
+        string cls = sb.ToString();
+        if (Array.IndexOf(CLASSES_FORA, cls) >= 0) return;
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        string nome = NomeProcesso(pid);
+        if (livres.Contains(nome)) return;
+        if (string.Equals(nome, "powershell", StringComparison.OrdinalIgnoreCase) && cls.StartsWith("WindowsForms")) return;   // janelas OLGA
+
+        int n; tentativas.TryGetValue(h, out n);
+        if (n >= 5) return;                            // janela que se recusa a sair (ex.: elevada): desiste
+        tentativas[h] = n + 1;
+
+        IntPtr src; RECT wSrc, a, b;
+        if (!Monitor(mon, null, out src, out wSrc, out a, out b)) return;
+        var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(wp);
+        if (!GetWindowPlacement(h, ref wp) || wp.showCmd == 2) return;
+        // rcNormalPosition esta em coordenadas da area de trabalho (sem a barra da principal): passa para a tela
+        int dx = wPrinc.L - mPrinc.L, dy = wPrinc.T - mPrinc.T;
+        RECT nr = wp.normal;
+        int x = nr.L + dx, y = nr.T + dy, w = nr.R - nr.L, hh = nr.B - nr.T;
+        int lw = wDst.R - wDst.L, lh = wDst.B - wDst.T;
+        if (w > lw) w = lw;
+        if (hh > lh) hh = lh;
+        x = wDst.L + (x - wSrc.L); y = wDst.T + (y - wSrc.T);
+        if (x + w > wDst.R) x = wDst.R - w;
+        if (y + hh > wDst.B) y = wDst.B - hh;
+        if (x < wDst.L) x = wDst.L;
+        if (y < wDst.T) y = wDst.T;
+        wp.normal.L = x - dx; wp.normal.T = y - dy; wp.normal.R = x - dx + w; wp.normal.B = y - dy + hh;
+        wp.flags = 0;
+        if (SetWindowPlacement(h, ref wp)) { Movidas++; Ultima = nome + " (" + cls + ")"; }
+    }
+}
+'@
+
 $REG = 'HKCU:\Software\OLGA\ModoSessao'
 $WU = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
 $ALTO = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'   # Alto desempenho (SCHEME_MIN)
@@ -310,6 +470,7 @@ function Invoke-SessaoUAC([string]$pedido, [bool]$esperar) {
 
 # devolve o que foi guardado (tambem usado na abertura, se sobrou Ligado=1)
 function Restore-Estado {
+    [OlgaSessaoJanelas]::Desligar()
     [void](Invoke-SessaoUAC 'normal' $true)
     $su = Get-Reg 'SomUACAnterior' ''
     if ($su -like 'v:*' -and (Test-Path $SOMUAC)) { Set-ItemProperty $SOMUAC -Name '(default)' -Value $su.Substring(2) }
@@ -413,6 +574,14 @@ function Update-Icone {
     $tray.Text = $t
 }
 
+# janelas comuns ficam na tela da trava (nunca no projetor) enquanto a sessao estiver ligada
+$PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
+function Set-JanelasForaProjetor {
+    if ($script:ligado -and (Get-Reg 'JanelasForaProjetor' '1') -eq '1') {
+        [OlgaSessaoJanelas]::Ligar(([OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' ''))).Dev, [string[]]$PLAYERS)
+    } else { [OlgaSessaoJanelas]::Desligar() }
+}
+
 function Enable-Sessao([bool]$auto) {
     if ($script:ligado) { return }
     $script:falhas = @()
@@ -444,6 +613,7 @@ function Enable-Sessao([bool]$auto) {
     }
     $script:ligado = $true
     $script:automatico = $auto
+    Set-JanelasForaProjetor
     Update-Icone
     $msg = $(if ($auto) { 'Ligado sozinho: player em tela cheia.' } else { 'Sem suspensao, sem protecao de tela, sons do sistema mudos, Alto desempenho' + $(if ($WIN10) { ', Nao perturbe.' } else { '.' }) })
     if ($script:falhas) { $msg += ' Nao consegui: ' + ($script:falhas -join ', ') + '.' }
@@ -456,6 +626,9 @@ function Disable-Sessao {
     $script:ligado = $false
     $script:automatico = $false
     $script:falhas = @()
+    # desligado (a mao ou sozinho): nao religa com o mesmo player ainda em tela cheia;
+    # so volta a ligar sozinho depois que o player sair da tela cheia (ou fechar) e entrar de novo
+    $script:vetoAuto = $true
     Update-Icone
     $tray.ShowBalloonTip(1500, 'Modo sessao', 'Desligado: tudo voltou ao que estava.', 'Info')
 }
@@ -501,6 +674,9 @@ $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miLigar = $menu.Items.Add('Modo sessao ligado')
 $miAuto = $menu.Items.Add('Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia')
+$miJanelas = $menu.Items.Add('Nenhuma janela abre no projetor (vao para a tela da trava)')
+$miJanelas.ToolTipText = 'Com o modo ligado: so players e janelas OLGA ficam na outra tela.'
+$miJanelas.add_Click({ Set-Reg 'JanelasForaProjetor' $(if ((Get-Reg 'JanelasForaProjetor' '1') -eq '1') { 0 } else { 1 }); Set-JanelasForaProjetor })
 if (-not $WIN10) {
     $miDnd = $menu.Items.Add('Nao perturbe automatico em tela cheia (Windows 11)...')
     $miDnd.ToolTipText = 'Configuracoes > Notificacoes > Ativar Nao incomodar automaticamente > Ao usar um aplicativo no modo de tela inteira'
@@ -542,6 +718,7 @@ $menu.add_Opening({
     Show-Ponteiro
     $miLigar.Checked = $script:ligado
     $miAuto.Checked = (Get-Reg 'LigarSozinho' '1') -eq '1'
+    $miJanelas.Checked = (Get-Reg 'JanelasForaProjetor' '1') -eq '1'
     $miTrava.Checked = Test-TravaAtiva
     $miTrava.Text = 'Trava do mouse' + $(if (Test-TravaAtiva) { ' (presa na ' + (Get-NomeTelaTrava) + ')' } else { '' })
     $miTravaSessao.Checked = (Get-Reg 'TravarNaSessao' '1') -eq '1'
@@ -555,7 +732,7 @@ $menu.add_Opening({
         $mi = New-Object System.Windows.Forms.ToolStripMenuItem ("Tela $n - $($t.W)x$($t.H)" + $(if ($t.Principal) { ' (principal)' } else { '' }))
         $mi.Tag = $t.Dev
         $mi.Checked = $alvo -and $alvo.Dev -eq $t.Dev
-        $mi.add_Click({ param($s, $a) Set-Reg 'TravaTela' $s.Tag })
+        $mi.add_Click({ param($s, $a) Set-Reg 'TravaTela' $s.Tag; Set-JanelasForaProjetor })
         [void]$miTravaTelas.DropDownItems.Add($mi)
     }
     $d = Get-PausaWU
@@ -572,8 +749,8 @@ $tray.Visible = $true
 
 # liga sozinho com um player (DCP-o-matic Player ou PotPlayer) em tela cheia; se ligou sozinho, desliga
 # quando o player fecha ou quando nenhum player fica em tela cheia por 5 min (o PotPlayer costuma ficar aberto)
-$PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
 $script:ultimaTelaCheia = Get-Date
+$script:vetoAuto = $false
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 2000
 $timer.add_Tick({
@@ -586,9 +763,9 @@ $timer.add_Tick({
     if ((Get-Reg 'LigarSozinho' '1') -ne '1') { return }
     $pids = @(Get-Process -Name $PLAYERS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $cheia = $pids.Count -and [OlgaSessao]::PlayerTelaCheia([int[]]$pids)
-    if ($cheia) { $script:ultimaTelaCheia = Get-Date }
+    if ($cheia) { $script:ultimaTelaCheia = Get-Date } else { $script:vetoAuto = $false }
     if (-not $script:ligado) {
-        if ($cheia) { Enable-Sessao $true }
+        if ($cheia -and -not $script:vetoAuto) { Enable-Sessao $true }
     } elseif ($script:automatico -and (-not $pids.Count -or ((Get-Date) - $script:ultimaTelaCheia).TotalMinutes -ge 5)) {
         Disable-Sessao
     }
@@ -599,6 +776,8 @@ $timer.Start()
 $timerTrava = New-Object System.Windows.Forms.Timer
 $timerTrava.Interval = 150
 $timerTrava.add_Tick({
+    # janela que escapou do evento (ex.: o navegador se reposiciona depois de aparecer)
+    if ([OlgaSessaoJanelas]::Ativo) { [OlgaSessaoJanelas]::Varrer() }
     $ativa = Test-TravaAtiva
     if ($ativa) {
         [OlgaSessaoTrava]::Garantir([OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' '')))

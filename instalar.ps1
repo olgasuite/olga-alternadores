@@ -31,6 +31,8 @@
 #
 # Retorno: monitor de retorno - janela flutuante na tela principal com a imagem ao vivo da 2a tela (Desktop
 # Duplication/DXGI, ~1% CPU); botao "-" recolhe, guias Flat/Scope, 10/24/30 qps. HKCU\Software\OLGA\Retorno.
+# RetornoAudio: retorno de audio - copia o que sai pela saida padrao (HDMI) e toca em outra saida (fone),
+# Mix estereo ou um canal so (C, L, R, Ls, Rs, LFE...). WASAPI loopback, nada instalado. HKCU\Software\OLGA\RetornoAudio.
 #
 # TomTeste: pink noise num canal por vez, no formato exato da saida (waveOut), -20 ou -30 dBFS RMS; LFE em
 # passa-baixa 120 Hz; ciclo automatico 3 s por canal; para se a saida mudar.
@@ -46,7 +48,7 @@
 # logo para a pasta Logos do PotPlayer (UAC). Instala o PotPlayer pelo winget se faltar. Guarda backup das
 # configuracoes anteriores em C:\Scripts\PotPlayer_antes_OLGA.reg; desmarcar devolve.
 #
-# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, Retorno, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, Retorno, RetornoAudio, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -114,6 +116,8 @@ $CATALOGO = @(
         Desc = 'Clique: preto no projetor entre sessoes. Menu: Framing, barras, cinzas, logo. Sai da frente do player.' }
     [pscustomobject]@{ Nome = 'Retorno';       Padrao = $false; Titulo = 'Retorno do projetor (imagem da 2a tela)';
         Desc = 'Janela flutuante com o que esta no projetor, ao vivo. Botao - recolhe; guias Flat/Scope no menu.' }
+    [pscustomobject]@{ Nome = 'RetornoAudio';  Padrao = $false; Titulo = 'Retorno de audio (ouvir no fone o que vai para o HDMI)';
+        Desc = 'Copia o som da saida padrao para o fone do PC: Mix ou um canal so. E o som do PC, nao o da sala.' }
     [pscustomobject]@{ Nome = 'TomTeste';      Padrao = $false; Titulo = 'Tom de teste por canal (pink noise)';
         Desc = 'Clique: proximo canal (L R C LFE Ls Rs) a -20 dBFS. Confere o roteamento da sala com o VU.' }
     [pscustomobject]@{ Nome = 'FormatoAudio';  Padrao = $false; Titulo = 'Formato da saida de audio (kHz / bits)';
@@ -516,7 +520,7 @@ function Uninstall-SemOverlayNvidia {
 # A logo so funciona pelo nome de um arquivo dentro de <PotPlayer>\Logos (caminho completo nao pega).
 $REGPOT = 'HKCU:\Software\OLGA\PotPlayerOLGA'
 $POTCHAVE = 'HKCU\Software\DAUM\PotPlayerMini64'
-$POTSECOES = 'Settings|PanScanList|MainShortCutList'
+$POTSECOES = 'Settings|PanScanList|MainShortCutList|EqulizerList|ShaderCombineList|ShaderPostCombineList|PlayShortCutList|PlaySkipList|Override|Override_Settings|ExtCodec|OptionList'
 function Find-PotPlayer {
     foreach ($d in "$env:ProgramFiles\DAUM\PotPlayer", "${env:ProgramFiles(x86)}\DAUM\PotPlayer") {
         if (Test-Path (Join-Path $d 'PotPlayerMini64.exe')) { return $d }
@@ -530,18 +534,46 @@ function Stop-PotPlayer {
     Get-Process PotPlayerMini64, PotPlayer64 -ErrorAction SilentlyContinue | Stop-Process -Force
     $script:log += 'PotPlayerOLGA: PotPlayer fechado para aplicar as configuracoes.'
 }
+function Get-PotPlayerVersao {
+    $u = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -match 'PotPlayer' } | Select-Object -First 1
+    if ($u) { return "$($u.DisplayVersion)" } else { return '' }
+}
 function Install-PotPlayerOLGA {
     $reg = Join-Path $origem 'PotPlayer\PotPlayer_OLGA.reg'
     $logo = Join-Path $origem 'PotPlayer\OLGA.png'
     if (-not (Test-Path $reg)) { throw 'falta PotPlayer\PotPlayer_OLGA.reg (rodar PotPlayer\exportar_config.ps1 no PC de referencia)' }
+    # mesma versao do PC de referencia (PotPlayer\versao.txt, gravado pelo exportar_config.ps1):
+    # versao diferente muda padroes e telas, e o .reg nao cobre isso
+    $arqVer = Join-Path $origem 'PotPlayer\versao.txt'
+    $verRef = if (Test-Path $arqVer) { (Get-Content $arqVer -TotalCount 1).Trim() } else { '' }
     $dir = Find-PotPlayer
-    if (-not $dir) {
-        if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-            & winget.exe install --id Daum.PotPlayer -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
+    $verAqui = if ($dir) { Get-PotPlayerVersao } else { '' }
+    if (-not $dir -or ($verRef -and $verAqui -ne $verRef)) {
+        Stop-PotPlayer
+        # 1o: o instalador do PC de referencia guardado no pacote (PotPlayer\PotPlayerSetup64.exe, so no Meu Drive,
+        # fora do GitHub). O winget so baixa o "Latest" da Daum: --version antiga falha na conferencia do hash.
+        $como = ''
+        $setup = Join-Path $origem 'PotPlayer\PotPlayerSetup64.exe'
+        if (Test-Path $setup) {
+            $tmpSetup = Join-Path $env:TEMP 'OLGA_PotPlayerSetup64.exe'
+            Copy-Item $setup $tmpSetup -Force
+            try { Start-Process $tmpSetup -ArgumentList '/S' -Verb RunAs -Wait | Out-Null; $como = 'instalador do pacote' }
+            catch { $script:log += 'PotPlayerOLGA: instalacao do PotPlayer recusada (administrador).' }
+            Remove-Item $tmpSetup -ErrorAction SilentlyContinue
             $dir = Find-PotPlayer
         }
-        if (-not $dir) { throw 'PotPlayer nao esta instalado e o winget nao conseguiu instalar (instalar a mao e repetir)' }
-        $script:log += 'PotPlayerOLGA: PotPlayer instalado pelo winget.'
+        if ((-not $dir -or ($verRef -and (Get-PotPlayerVersao) -ne $verRef)) -and (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+            $wa = @('install', '--id', 'Daum.PotPlayer', '-e', '--silent', '--force', '--accept-package-agreements', '--accept-source-agreements')
+            if ($verRef) { $wa += @('--version', $verRef) }
+            & winget.exe @wa | Out-Null
+            $dir = Find-PotPlayer
+            $como = 'winget'
+        }
+        if (-not $dir) { throw 'PotPlayer nao esta instalado e nao foi possivel instalar (instalar a mao e repetir)' }
+        $verAgora = Get-PotPlayerVersao
+        if ($verRef -and $verAgora -ne $verRef) { $script:log += "PotPlayerOLGA: ATENCAO versao $verAgora, referencia $verRef (nao trocou)." }
+        else { $script:log += "PotPlayerOLGA: PotPlayer $verAgora instalado ($como; antes: $(if ($verAqui) { $verAqui } else { 'nenhum' }))." }
     }
     Stop-PotPlayer
     if (-not (Test-Path $REGPOT)) {
@@ -550,6 +582,17 @@ function Install-PotPlayerOLGA {
         $bk = Join-Path $dest 'PotPlayer_antes_OLGA.reg'
         & reg.exe export $POTCHAVE $bk /y 2>$null | Out-Null
         Set-ItemProperty $REGPOT -Name 'Backup' -Value $(if ($LASTEXITCODE -eq 0) { $bk } else { 'ausente' })
+    }
+    # O PotPlayer so grava o que difere do padrao: importar por cima deixaria as opcoes antigas deste PC
+    # que no PC de referencia estao no padrao. Limpa as secoes do pacote antes, menos os valores deste PC.
+    # FullScreenMonitor = numero do monitor da tela cheia: depende das telas de cada PC
+    $proprios = @('AudioRen', 'AudioVolume', 'FullScreenMonitor', 'LastConfigPage', 'LastPlayListName', 'LastCheckDays', 'Info1', 'Info6', 'Info7')
+    foreach ($s in $POTSECOES -split '\|') {
+        $k = "HKCU:\Software\DAUM\PotPlayerMini64\$s"
+        if (-not (Test-Path $k)) { continue }
+        foreach ($n in (Get-Item $k).GetValueNames()) {
+            if ($proprios -notcontains $n) { Remove-ItemProperty -Path $k -Name $n -ErrorAction SilentlyContinue }
+        }
     }
     & reg.exe import $reg 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'o reg import das configuracoes falhou' }

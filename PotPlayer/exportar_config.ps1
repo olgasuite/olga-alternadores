@@ -4,16 +4,20 @@
 # O PotPlayer regrava o registro ao fechar: este script o fecha antes de exportar.
 #
 # Vai no pacote: Settings (skin, logo, reproducao sem interrupcoes, legendas, tela cheia, decodificadores),
-# PanScanList (proporcoes) e MainShortCutList (atalhos).
+# PanScanList (proporcoes), MainShortCutList (atalhos) e as listas de equalizador, shaders, codecs externos,
+# saltos, atalhos de reproducao e configuracoes por arquivo (vazias tambem vao: o outro PC fica vazio igual).
 # Fica de fora: historico (RememberFiles), posicoes de janela, pastas recentes, dialogos, atualizacao,
-# e dentro de Settings os valores deste PC (saida de audio, volume, ultima playlist/pagina, datas).
+# e dentro de Settings os valores deste PC (saida de audio, volume, monitor da tela cheia, ultima playlist/pagina, datas).
+# Grava tambem versao.txt com a versao do PotPlayer deste PC: o instalar.ps1 poe a mesma versao.
+# Ao ATUALIZAR o PotPlayer de referencia, guardar o instalador usado em Meu Drive\07_Software\OLGA\ALTERNADORES\
+# PotPlayer\PotPlayerSetup64.exe (o winget so baixa o Latest da Daum; versao antiga falha no hash).
 # Arquivo em ASCII puro.
 
 $pasta = Split-Path -Parent $MyInvocation.MyCommand.Path
 $saida = Join-Path $pasta 'PotPlayer_OLGA.reg'
 $base = 'HKEY_CURRENT_USER\Software\DAUM\PotPlayerMini64'
-$chaves = @('Settings', 'PanScanList', 'MainShortCutList')
-$fora = @('AudioRen', 'AudioVolume', 'LastConfigPage', 'LastPlayListName', 'LastCheckDays', 'Info1', 'Info6', 'Info7')
+$chaves = @('Settings', 'PanScanList', 'MainShortCutList', 'EqulizerList', 'ShaderCombineList', 'ShaderPostCombineList', 'PlayShortCutList', 'PlaySkipList', 'Override', 'Override_Settings', 'ExtCodec', 'OptionList')
+$fora = @('AudioRen', 'AudioVolume', 'FullScreenMonitor', 'LastConfigPage', 'LastPlayListName', 'LastCheckDays', 'Info1', 'Info6', 'Info7')
 
 $p = Get-Process PotPlayerMini64, PotPlayer64 -ErrorAction SilentlyContinue
 if ($p) {
@@ -41,3 +45,9 @@ foreach ($c in $chaves) {
 Remove-Item $tmp -ErrorAction SilentlyContinue
 [IO.File]::WriteAllLines($saida, $linhas, [Text.Encoding]::Unicode)
 Write-Host "Gerado: $saida ($($linhas.Count) linhas)"
+$u = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -match 'PotPlayer' } | Select-Object -First 1
+if ($u) {
+    [IO.File]::WriteAllText((Join-Path $pasta 'versao.txt'), "$($u.DisplayVersion)`r`n")
+    Write-Host "Versao do PotPlayer: $($u.DisplayVersion) (versao.txt)"
+}
