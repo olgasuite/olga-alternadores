@@ -13,6 +13,9 @@
 # principal), reaplicando a cada 150 ms se o Windows soltar; Ctrl+Alt+Del solta em emergencia. Submenu
 # "Trava do mouse": travar junto com o modo sessao (padrao), travar agora sem o modo, tela e "esconder o
 # ponteiro parado (3 s)" (cursores do sistema transparentes; recarregados ao abrir, sair e desligar).
+# UAC: com o modo ligado, o pedido de administrador aparece como janela comum na tela principal, sem escurecer
+# as telas (a area de trabalho segura congelava o video no projetor); desligar devolve. Precisa da tarefa
+# OLGA_SessaoUAC, que o instalar.ps1 cria (um UAC na instalacao).
 # Icone: play branco em circulo vermelho (ligado) / play cinza em contorno (desligado); cadeadinho laranja
 # no canto quando o mouse esta preso.
 # -Restaurar: so devolve o estado salvo e sai (usado pelo instalar.ps1 ao desinstalar).
@@ -286,8 +289,31 @@ function Get-PlanoAtivo {
     return ''
 }
 
+# UAC sem escurecer as telas: o pedido de administrador normal (area de trabalho segura) congela o video no
+# projetor. Com o modo ligado, PromptOnSecureDesktop=0 (o pedido vira janela comum na tela principal). Quem
+# grava no HKLM e a tarefa OLGA_SessaoUAC (criada pelo instalar.ps1 com um UAC, roda elevada e sem janela):
+# ela le UACPedido (sessao|normal) daqui, guarda o valor antigo em UACAnterior e devolve no 'normal'.
+$SOMUAC = 'HKCU:\AppEvents\Schemes\Apps\.Default\WindowsUAC\.Current'
+function Test-TarefaUAC { & schtasks.exe /query /tn 'OLGA_SessaoUAC' 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
+function Invoke-SessaoUAC([string]$pedido, [bool]$esperar) {
+    if (-not (Test-TarefaUAC)) { return $null }
+    Set-Reg 'UACFeito' ''
+    Set-Reg 'UACPedido' $pedido
+    & schtasks.exe /run /tn 'OLGA_SessaoUAC' 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    if ($esperar) {
+        for ($i = 0; $i -lt 30; $i++) { if ((Get-Reg 'UACFeito' '') -eq $pedido) { return $true }; Start-Sleep -Milliseconds 200 }
+        return $false
+    }
+    return $true
+}
+
 # devolve o que foi guardado (tambem usado na abertura, se sobrou Ligado=1)
 function Restore-Estado {
+    [void](Invoke-SessaoUAC 'normal' $true)
+    $su = Get-Reg 'SomUACAnterior' ''
+    if ($su -like 'v:*' -and (Test-Path $SOMUAC)) { Set-ItemProperty $SOMUAC -Name '(default)' -Value $su.Substring(2) }
+    Remove-ItemProperty $REG -Name 'SomUACAnterior' -ErrorAction SilentlyContinue
     $plano = Get-Reg 'PlanoAnterior' ''
     if ($plano) { & powercfg.exe /setactive $plano 2>&1 | Out-Null }
     $prot = Get-Reg 'ProtecaoAnterior' ''
@@ -407,6 +433,15 @@ function Enable-Sessao([bool]$auto) {
     # sons do sistema (bip do volume, avisos, notificacoes) mudos em todas as saidas
     Set-Reg 'SomAnterior' ([OlgaSessao]::SilenciarSistema(''))
     if (-not [OlgaSessao]::SistemaMudo()) { $script:falhas += 'sons do sistema mudos' }
+    # pedido de administrador sem escurecer o projetor (sem a tarefa, instalada pelo instalar.ps1, fica como esta)
+    if ((Invoke-SessaoUAC 'sessao' $true) -eq $false) { $script:falhas += 'UAC sem escurecer' }
+    # som da janela do UAC (evento WindowsUAC; nao passa pelos "Sons do sistema" mudos): vazio durante a sessao
+    # so guarda se ainda nao ha um guardado (ligar de novo sem restaurar regravaria o vazio por cima do original)
+    if ((Test-Path $SOMUAC) -and -not (Get-Reg 'SomUACAnterior' '')) {
+        $v = (Get-Item $SOMUAC).GetValue('')
+        Set-Reg 'SomUACAnterior' ('v:' + $(if ($null -eq $v) { '' } else { $v }))
+        Set-ItemProperty $SOMUAC -Name '(default)' -Value ''
+    }
     $script:ligado = $true
     $script:automatico = $auto
     Update-Icone

@@ -22,6 +22,8 @@
 # plano Alto desempenho, Nao perturbe so alarmes); liga sozinho com o DCP-o-matic Player ou o PotPlayer em
 # tela cheia. Menu pausa/retoma o Windows Update (UAC) e tem a trava do mouse (o antigo TravaMouse, que o
 # instalar remove ao instalar o ModoSessao). Desinstalar devolve tudo (ModoSessao.ps1 -Restaurar).
+# Cria tambem a tarefa OLGA_SessaoUAC (um UAC): durante a sessao o pedido de administrador nao escurece as
+# telas (a area de trabalho segura congelava o video no projetor).
 #
 # TelaPreta: clique cobre a 2a tela de preto; menu escolhe Logo OLGA, Framing (borda, cantos, 5%/10%,
 # formato real), barras de cor, escala de cinza, branco 100%, cinza 18% e a tela. Fecha sozinha se um player
@@ -580,6 +582,62 @@ function Uninstall-PotPlayerOLGA {
     Remove-Item $REGPOT -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# ---------- ModoSessao: UAC sem escurecer as telas durante a sessao ----------
+# A area de trabalho segura do UAC escurece/congela todas as telas (o video no projetor parava). Com o modo
+# sessao ligado, PromptOnSecureDesktop=0; desligar devolve. Gravar no HKLM exige administrador e o modo liga
+# sozinho com o player em tela cheia (um UAC ali congelaria o video): a tarefa OLGA_SessaoUAC e criada aqui,
+# com UMA confirmacao, e roda elevada e sem janela (S4U) quando o ModoSessao pede. O script vai codificado
+# na propria tarefa (nada em C:\Scripts, que qualquer programa do usuario pode alterar) e so aceita
+# UACPedido = sessao|normal e UACAnterior = 0|1.
+$TAREFAUAC = 'OLGA_SessaoUAC'
+$SCRIPTUAC = @'
+$r = 'HKCU:\Software\OLGA\ModoSessao'
+$p = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$q = (Get-ItemProperty $r -Name UACPedido -ErrorAction SilentlyContinue).UACPedido
+$atual = (Get-ItemProperty $p -Name PromptOnSecureDesktop -ErrorAction SilentlyContinue).PromptOnSecureDesktop
+if ($null -eq $atual) { $atual = 1 }
+if ($q -eq 'sessao') {
+    if ($atual -ne 0) {
+        Set-ItemProperty $r -Name UACAnterior -Value ([string][int]$atual)
+        Set-ItemProperty $p -Name PromptOnSecureDesktop -Value 0 -Type DWord
+    }
+} elseif ($q -eq 'normal') {
+    $a = (Get-ItemProperty $r -Name UACAnterior -ErrorAction SilentlyContinue).UACAnterior
+    if ($a -eq '0' -or $a -eq '1') { Set-ItemProperty $p -Name PromptOnSecureDesktop -Value ([int]$a) -Type DWord }
+    Remove-ItemProperty $r -Name UACAnterior -ErrorAction SilentlyContinue
+} else { exit 1 }
+Set-ItemProperty $r -Name UACFeito -Value $q
+'@
+function Invoke-TarefaUACAdmin([bool]$criar) {
+    $usuario = "$env:USERDOMAIN\$env:USERNAME"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($SCRIPTUAC))
+    if ($criar) {
+        $passos = @"
+`$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc'
+`$pr = New-ScheduledTaskPrincipal -UserId '$usuario' -LogonType S4U -RunLevel Highest
+`$st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances Queue
+Register-ScheduledTask -TaskName '$TAREFAUAC' -Action `$a -Principal `$pr -Settings `$st -Force | Out-Null
+"@
+    } else {
+        $passos = "Unregister-ScheduledTask -TaskName '$TAREFAUAC' -Confirm:`$false -ErrorAction SilentlyContinue"
+    }
+    $encP = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($passos))
+    try {
+        $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encP -Verb RunAs -Wait -PassThru -ErrorAction Stop
+        return ($p.ExitCode -eq 0)
+    } catch { return $false }
+}
+function Test-TarefaUAC { & schtasks.exe /query /tn $TAREFAUAC 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
+function Install-SessaoUAC {
+    if (Test-TarefaUAC) { return }
+    if ((Invoke-TarefaUACAdmin $true) -and (Test-TarefaUAC)) { $script:log += 'ModoSessao: tarefa OLGA_SessaoUAC criada (pedido de administrador sem escurecer as telas durante a sessao).' }
+    else { $script:log += 'ModoSessao: tarefa OLGA_SessaoUAC NAO criada (pedido de administrador recusado); durante a sessao o UAC continua escurecendo as telas.' }
+}
+function Uninstall-SessaoUAC {
+    if (-not (Test-TarefaUAC)) { return }
+    if (-not (Invoke-TarefaUACAdmin $false)) { $script:log += 'ModoSessao: a tarefa OLGA_SessaoUAC ficou (precisa de administrador para apagar).' }
+}
+
 function Install-Item([string]$nome) {
     if ($nome -eq 'PotPlayerOLGA') { Install-PotPlayerOLGA; return }
     if ($nome -eq 'SemOverlayNvidia') { Install-SemOverlayNvidia; return }
@@ -612,6 +670,7 @@ function Install-Item([string]$nome) {
     if ($nome -eq 'Lixeira') { Set-LixeiraNaAreaDeTrabalho $false }
     # a trava do mouse agora faz parte do ModoSessao: remove o icone TravaMouse antigo, se existir
     if ($nome -eq 'ModoSessao' -and (Test-Path (Join-Path $startup 'TravaMouse.lnk'))) { Uninstall-Item 'TravaMouse'; $script:log += 'TravaMouse antigo removido (agora esta no menu do ModoSessao).' }
+    if ($nome -eq 'ModoSessao') { Install-SessaoUAC }
 }
 
 function Uninstall-Item([string]$nome) {
@@ -636,6 +695,7 @@ function Uninstall-Item([string]$nome) {
     if ($nome -eq 'ModoSessao' -and (Test-Path "$dest\ModoSessao.ps1")) {
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest\ModoSessao.ps1" -Restaurar
     }
+    if ($nome -eq 'ModoSessao') { Uninstall-SessaoUAC }
     if ($nome -eq 'Lixeira') { Set-LixeiraNaAreaDeTrabalho $true }
     if ($nome -eq 'IconesDesktop') { Show-IconesDesktop }
     Remove-Item (Join-Path $startup "$nome.lnk") -Force -ErrorAction SilentlyContinue
