@@ -79,6 +79,18 @@ interface IRaRender {
     int ReleaseBuffer(uint n, uint flags);
 }
 
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IRaVolume {
+    int RegisterControlChangeNotify(); int UnregisterControlChangeNotify(); int GetChannelCount(out uint n);
+    int SetMasterVolumeLevel(float db, ref Guid ctx);
+    int SetMasterVolumeLevelScalar(float v, ref Guid ctx);
+    int GetMasterVolumeLevel(out float db);
+    int GetMasterVolumeLevelScalar(out float v);
+    int SetChannelVolumeLevel(); int SetChannelVolumeLevelScalar(); int GetChannelVolumeLevel(); int GetChannelVolumeLevelScalar();
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mudo, ref Guid ctx);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mudo);
+}
+
 // lista de saidas (thread da interface)
 public static class RaDisp {
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref RaPROPVARIANT v);
@@ -136,6 +148,7 @@ public class RaMotor {
     public volatile string Status = "desligado";
     public volatile bool Erro;
     public string OrigemNome = "", DestinoNome = "";
+    public volatile string AjusteVolume = "";   // aviso: o retorno mexeu no volume/mudo da saida dele
     public int[] CanaisBits = new int[0];
     public string[] CanaisNomes = new string[0];
     public volatile float Nivel;           // pico da saida (0..1)
@@ -240,6 +253,7 @@ public class RaMotor {
         int st = 0;
         if (en.GetDevice(Destino, out dst) != 0 || dst == null || dst.GetState(out st) != 0 || st != 1) { SetStatus("a saida do retorno nao esta disponivel", true); return false; }
         DestinoNome = RaDisp.NomeDo(dst);
+        AjusteVolume = AcordarSaida(dst);
 
         // captura de retorno da saida padrao, no formato do proprio Windows
         object o;
@@ -293,6 +307,24 @@ public class RaMotor {
         srcId = sid; dstAberto = Destino;
         SetStatus("ligado", false);
         return true;
+    }
+
+    // a saida do retorno nao e a padrao, entao ninguem mexe no volume dela: se estiver muda ou quase zero
+    // (ex.: 0% esquecido), o retorno "funciona" sem som. Ao ligar, tira o mudo e sobe para 50%.
+    static string AcordarSaida(IRaDevice d) {
+        try {
+            object o; Guid g = typeof(IRaVolume).GUID;
+            if (d.Activate(ref g, 23, IntPtr.Zero, out o) != 0) return "";
+            IRaVolume v = (IRaVolume)o;
+            Guid ctx = Guid.Empty;
+            float s; bool m;
+            v.GetMasterVolumeLevelScalar(out s); v.GetMute(out m);
+            string r = "";
+            if (m) { v.SetMute(false, ref ctx); r = "tirei o mudo do Windows nesta saida"; }
+            if (s < 0.05f) { v.SetMasterVolumeLevelScalar(0.5f, ref ctx); r = (r == "" ? "" : r + "; ") + "volume do Windows nesta saida estava em " + Math.Round(s * 100) + "%, subi para 50%"; }
+            Marshal.ReleaseComObject(v);
+            return r;
+        } catch { return ""; }
     }
 
     void LerFormato(IntPtr f) {
@@ -567,6 +599,7 @@ $menu.add_Opening({
     $miLigar.Checked = $ra.Ligado
     $st = if (-not $ra.Ligado) { 'Desligado' } elseif ($ra.Erro) { "Problema: $($ra.Status)" } else { "Ouvindo: $($ra.OrigemNome)" }
     if ($st.Length -gt 80) { $st = $st.Substring(0, 77) + '...' }
+    if ($ra.Ligado -and $ra.AjusteVolume) { $st += "`n($($ra.AjusteVolume))" }
     $miStatus.Text = $st
 
     # o que ouvir: grupos + cada canal da saida (nomes pelo formato real)
