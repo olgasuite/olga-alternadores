@@ -29,6 +29,9 @@
 # formato real), barras de cor, escala de cinza, branco 100%, cinza 18% e a tela. Fecha sozinha se um player
 # (DCP-o-matic/PotPlayer) entra em tela cheia na mesma tela. Usa OLGA_logo.png.
 #
+# Retorno: monitor de retorno - janela flutuante na tela principal com a imagem ao vivo da 2a tela (Desktop
+# Duplication/DXGI, ~1% CPU); botao "-" recolhe, guias Flat/Scope, 10/24/30 qps. HKCU\Software\OLGA\Retorno.
+#
 # TomTeste: pink noise num canal por vez, no formato exato da saida (waveOut), -20 ou -30 dBFS RMS; LFE em
 # passa-baixa 120 Hz; ciclo automatico 3 s por canal; para se a saida mudar.
 #
@@ -43,7 +46,7 @@
 # logo para a pasta Logos do PotPlayer (UAC). Instala o PotPlayer pelo winget se faltar. Guarda backup das
 # configuracoes anteriores em C:\Scripts\PotPlayer_antes_OLGA.reg; desmarcar devolve.
 #
-# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, Retorno, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -109,6 +112,8 @@ $CATALOGO = @(
         Desc = 'Icone = temperatura da CPU; clique mostra CPU, RAM, video, discos, ipconfig. Pede administrador.' }
     [pscustomobject]@{ Nome = 'TelaPreta';     Padrao = $false; Titulo = 'Tela preta / padroes de teste na 2a tela';
         Desc = 'Clique: preto no projetor entre sessoes. Menu: Framing, barras, cinzas, logo. Sai da frente do player.' }
+    [pscustomobject]@{ Nome = 'Retorno';       Padrao = $false; Titulo = 'Retorno do projetor (imagem da 2a tela)';
+        Desc = 'Janela flutuante com o que esta no projetor, ao vivo. Botao - recolhe; guias Flat/Scope no menu.' }
     [pscustomobject]@{ Nome = 'TomTeste';      Padrao = $false; Titulo = 'Tom de teste por canal (pink noise)';
         Desc = 'Clique: proximo canal (L R C LFE Ls Rs) a -20 dBFS. Confere o roteamento da sala com o VU.' }
     [pscustomobject]@{ Nome = 'FormatoAudio';  Padrao = $false; Titulo = 'Formato da saida de audio (kHz / bits)';
