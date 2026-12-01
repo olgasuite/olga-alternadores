@@ -329,8 +329,6 @@ public class RtJanela : Form {
             miFps[i] = new ToolStripMenuItem(f + " quadros/s", null, delegate { cap.Fps = f; Salvar(); });
             menu.Items.Add(miFps[i]);
         }
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Sair", null, delegate { Sair(); }));
         menu.Opening += delegate {
             miMostrar.Checked = Visible; miTopo.Checked = TopMost; miInfo.Checked = info;
             for (int i = 0; i < FPS.Length; i++) miFps[i].Checked = FPS[i] == cap.Fps;

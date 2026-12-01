@@ -707,13 +707,10 @@ $miEsconder.add_Click({
 [void]$menu.Items.Add('-')
 $miWU = $menu.Items.Add('Pausar Windows Update por 7 dias (administrador)')
 $miWURet = $menu.Items.Add('Retomar Windows Update (administrador)')
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
 $miLigar.add_Click({ if ($script:ligado) { Disable-Sessao } else { Enable-Sessao $false } })
 $miAuto.add_Click({ Set-Reg 'LigarSozinho' $(if ((Get-Reg 'LigarSozinho' '1') -eq '1') { 0 } else { 1 }) })
 $miWU.add_Click({ Invoke-WUAdmin $true })
 $miWURet.add_Click({ Invoke-WUAdmin $false })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({
     Show-Ponteiro
     $miLigar.Checked = $script:ligado

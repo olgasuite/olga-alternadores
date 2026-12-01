@@ -100,15 +100,12 @@ $miAbrir.Font = New-Object System.Drawing.Font $miAbrir.Font, ([System.Drawing.F
 $miEsv = $menu.Items.Add('Esvaziar a Lixeira...')
 [void]$menu.Items.Add('-')
 $miDesk = $menu.Items.Add('Mostrar a Lixeira na Area de Trabalho')
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
 $miAbrir.add_Click({ Open-Lixeira })
 $miEsv.add_Click({
     [void][OlgaLixeira]::Esvaziar()   # cancelado pelo usuario tambem cai aqui; o timer acerta o icone
     $script:cheia = $null; Update-Icone
 })
 $miDesk.add_Click({ Set-NaAreaDeTrabalho (-not (Test-NaAreaDeTrabalho)) })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({ $miDesk.Checked = Test-NaAreaDeTrabalho; Update-Icone })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({

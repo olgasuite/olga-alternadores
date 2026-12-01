@@ -257,9 +257,6 @@ $menu.add_Opening({
     $mm.add_Click({ $novo = (Get-Reg 'Manter' '0') -ne '1'; Set-Reg 'Manter' $(if ($novo) { 1 } else { 0 }); if ($novo) { [void](Set-Formato 48000 24) } })
     $mc = $menu.Items.Add('Configurar alto-falantes...')
     $mc.add_Click({ Start-Process rundll32.exe 'shell32.dll,Control_RunDLL mmsys.cpl,,0' })
-    [void]$menu.Items.Add('-')
-    $ms = $menu.Items.Add('Sair')
-    $ms.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 })
 $tray.ContextMenuStrip = $menu
 # clique esquerdo: abre o mesmo menu (o formato se escolhe nele)

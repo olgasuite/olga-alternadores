@@ -445,9 +445,6 @@ $miTelas = New-Object System.Windows.Forms.ToolStripMenuItem 'Tela:'
 [void]$menu.Items.Add($miTelas)
 $miFechar = $menu.Items.Add('Fechar')
 $miFechar.add_Click({ Close-Tela })
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({
     foreach ($mi in $itensConteudo) { $mi.Checked = $tela.Visible -and $tela.Conteudo -eq $mi.Tag }
     $orig = Get-Reg 'ImagemOrigem' ''

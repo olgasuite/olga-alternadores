@@ -284,8 +284,6 @@ $menu.add_Opening({
     [void]$menu.Items.Add('-')
     $miCfg = $menu.Items.Add('Configuracoes de video do Windows...')
     $miCfg.add_Click({ Start-Process 'ms-settings:display' })
-    $miSair = $menu.Items.Add('Sair')
-    $miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
     $_.Cancel = $false
 })
 [void]$menu.Items.Add('...')   # sem item nenhum o menu nao abre

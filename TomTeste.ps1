@@ -322,9 +322,6 @@ $menu.add_Opening({
     $m30.add_Click({ Set-Reg 'Nivel' -30; if ($script:canal -ge 0) { $c = $script:canal; $ci = $script:ciclo; Start-Tom $c; $script:ciclo = $ci } })
     $mp = $menu.Items.Add('Parar'); $mp.Enabled = $script:canal -ge 0
     $mp.add_Click({ Stop-Tom })
-    [void]$menu.Items.Add('-')
-    $ms = $menu.Items.Add('Sair')
-    $ms.add_Click({ Stop-Tom; $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({

@@ -298,8 +298,6 @@ $menu.add_Opening({
     [void]$menu.Items.Add('-')
     $miWin = $menu.Items.Add('Remover hardware com seguranca (Windows)...')
     $miWin.add_Click({ Start-Process rundll32.exe 'shell32.dll,Control_RunDLL hotplug.dll' })
-    $miSair = $menu.Items.Add('Sair')
-    $miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
     $_.Cancel = $false
 })
 [void]$menu.Items.Add('...')   # sem item nenhum o menu nao abre

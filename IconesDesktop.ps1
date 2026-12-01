@@ -113,10 +113,7 @@ function Switch-Icones {
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miMostrar = $menu.Items.Add('Mostrar icones da Area de Trabalho')
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
 $miMostrar.add_Click({ Switch-Icones })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({ Update-Icone; $miMostrar.Checked = ($script:estado -eq 1) })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({

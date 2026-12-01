@@ -600,7 +600,6 @@ $miFone = New-Object System.Windows.Forms.ToolStripMenuItem('Usar o fone sempre 
 [void]$menu.Items.Add($miFone)
 [void]$menu.Items.Add('-')
 $miSom = $menu.Items.Add('Configuracoes de som do Windows...')
-$miSair = $menu.Items.Add('Sair')
 
 # placeholders: sem item a seta do submenu nao aparece
 [void]$miOuvir.DropDownItems.Add('-')
@@ -661,7 +660,6 @@ $menu.add_Opening({
 $miLigar.add_Click({ $ra.Alternar() })
 $miFone.add_Click({ $ra.DefinirPreferirFone(-not $ra.PreferirFone) })
 $miSom.add_Click({ Start-Process 'ms-settings:sound' })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)

@@ -211,11 +211,9 @@ $miScope = $menu.Items.Add('Scope (1920x804)')
 $miPadrao = $menu.Items.Add('Padrao (1920x1080)')
 [void]$menu.Items.Add('-')
 $miCfg = $menu.Items.Add('Configuracoes de video do Windows...')
-$miSair = $menu.Items.Add('Sair')
 $miScope.add_Click({ Set-Altura $ALT_SCOPE })
 $miPadrao.add_Click({ Set-Altura $ALT_PADRAO })
 $miCfg.add_Click({ Start-Process 'ms-settings:display' })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)

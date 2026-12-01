@@ -340,12 +340,9 @@ $miMostrar = $menu.Items.Add('Mostrar barra no topo')
 $miBorda = $menu.Items.Add('Barra ativa (volta ao pousar o mouse no lugar dela)')
 $miFixa = $menu.Items.Add('Fixar (nao ocultar sozinha)')
 $miFixa.add_Click({ if (-not $barra.BordaAtiva) { $barra.Reativar() }; $barra.DefinirFixa(-not $barra.Fixa) })
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
 $miMostrar.add_Click({ $barra.Reativar() })
 $miBorda.add_Click({ if ($barra.BordaAtiva) { $barra.Desativar() } else { $barra.Reativar() } })
 $menu.add_Opening({ $miBorda.Checked = $barra.BordaAtiva; $miFixa.Checked = $barra.Fixa })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)

@@ -499,12 +499,10 @@ $miTopo = $menu.Items.Add('Sempre na frente')
 $miZerar = $menu.Items.Add('Zerar picos e avisos')
 [void]$menu.Items.Add('-')
 $miSom = $menu.Items.Add('Configuracoes de som do Windows...')
-$miSair = $menu.Items.Add('Sair')
 $miMostrar.add_Click({ $vu.Alternar() })
 $miTopo.add_Click({ $vu.SempreNaFrente(-not $vu.TopMost) })
 $miZerar.add_Click({ $vu.ZerarPicos() })
 $miSom.add_Click({ Start-Process 'ms-settings:sound' })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({ $miMostrar.Checked = $vu.Visible; $miTopo.Checked = $vu.TopMost })
 $tray.ContextMenuStrip = $menu
 $vu.ContextMenuStrip = $menu

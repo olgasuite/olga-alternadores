@@ -79,11 +79,9 @@ $miDup = $menu.Items.Add('Duplicar')
 $miEst = $menu.Items.Add('Estender')
 [void]$menu.Items.Add('-')
 $miCfg = $menu.Items.Add('Configuracoes de video do Windows...')
-$miSair = $menu.Items.Add('Sair')
 $miDup.add_Click({ Set-Modo $false })
 $miEst.add_Click({ Set-Modo $true })
 $miCfg.add_Click({ Start-Process 'ms-settings:display' })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)

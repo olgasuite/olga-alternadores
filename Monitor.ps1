@@ -938,13 +938,10 @@ $miIp = $menu.Items.Add('Copiar dados de rede (ipconfig)')
 $miVel = $menu.Items.Add('Testar velocidade da internet agora')
 $miTask = $menu.Items.Add('Abrir Gerenciador de Tarefas')
 $miVel.add_Click({ $mon.Vel.TestarAgora(); if (-not $mon.Visible) { $mon.Alternar() } })
-[void]$menu.Items.Add('-')
-$miSair = $menu.Items.Add('Sair')
 $miMostrar.add_Click({ $mon.Alternar() })
 $miTopo.add_Click({ $mon.SempreNaFrente(-not $mon.TopMost) })
 $miIp.add_Click({ [System.Windows.Forms.Clipboard]::SetText($mon.TextoIpconfig()); $tray.ShowBalloonTip(1500, 'Monitor', 'Dados de rede copiados.', 'Info') })
 $miTask.add_Click({ Start-Process taskmgr.exe })
-$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $menu.add_Opening({ $miMostrar.Checked = $mon.Visible; $miTopo.Checked = $mon.TopMost; $miVel.Enabled = -not $mon.Vel.Testando })
 $tray.ContextMenuStrip = $menu
 $mon.ContextMenuStrip = $menu
