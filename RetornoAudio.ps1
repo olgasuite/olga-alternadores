@@ -142,7 +142,8 @@ public class RaMotor {
     // ---- publico (interface) ----
     public volatile bool Ligado;
     public volatile bool Parar;
-    public volatile string Destino = "";    // id da saida do retorno
+    public volatile string Destino = "";    // id da saida do retorno escolhida no menu
+    public volatile bool PreferirFone = true; // havendo uma saida de fone (fone/headphone/headset/2nd output), usa ela
     public volatile string Modo = "mix";    // mix | frente | surround | c<bit>
     public volatile float Volume = 0.7f;
     public volatile string Status = "desligado";
@@ -159,7 +160,7 @@ public class RaMotor {
 
     // ---- audio (thread propria) ----
     IRaCliente capC, rndC; IRaCaptura cap; IRaRender rnd;
-    string srcId = "", dstAberto = "";
+    string srcId = "", dstAberto = "", destinoVisto = null;
     int nCh, taxa, bits; bool flutuante; int alinh;
     uint rndFrames;
     float[] gL = new float[0], gR = new float[0];
@@ -191,6 +192,7 @@ public class RaMotor {
                 Modo = (string)k.GetValue("Modo", "mix");
                 float v; if (float.TryParse((string)k.GetValue("Volume", "70"), out v)) Volume = Math.Max(0, Math.Min(100, v)) / 100f;
                 Ligado = (string)k.GetValue("Ligado", "0") == "1";
+                PreferirFone = (string)k.GetValue("PreferirFone", "1") == "1";
                 k.Close();
             }
         } catch { }
@@ -202,6 +204,7 @@ public class RaMotor {
             k.SetValue("Modo", Modo ?? "mix");
             k.SetValue("Volume", ((int)Math.Round(Volume * 100)).ToString());
             k.SetValue("Ligado", Ligado ? "1" : "0");
+            k.SetValue("PreferirFone", PreferirFone ? "1" : "0");
             k.Close();
         } catch { }
     }
@@ -209,6 +212,22 @@ public class RaMotor {
     public void DefinirModo(string m) { Modo = m; Salvar(); }
     public void DefinirVolume(int pct) { Volume = pct / 100f; Salvar(); }
     public void DefinirDestino(string id) { Destino = id; Salvar(); }
+    public void DefinirPreferirFone(bool sim) { PreferirFone = sim; Salvar(); }
+
+    // fone: o Realtek com "frente e tras em fluxos separados" cria a "Realtek HD Audio 2nd output" (entrada frontal)
+    static bool EhFone(string nomeMinusculo) {
+        return nomeMinusculo.Contains("fone") || nomeMinusculo.Contains("headphone") || nomeMinusculo.Contains("headset") || nomeMinusculo.Contains("2nd output");
+    }
+    // saida que o retorno deve usar agora: o fone, se houver e a opcao estiver ligada; senao a escolhida no menu
+    string AlvoAgora(string padrao) {
+        if (PreferirFone) {
+            foreach (string s in RaDisp.Listar()) {
+                int i = s.IndexOf('|'); string id = s.Substring(0, i);
+                if (id != padrao && EhFone(s.Substring(i + 1).ToLower())) return id;
+            }
+        }
+        return Destino ?? "";
+    }
     public void Encerrar() { Parar = true; tmr.Stop(); Salvar(); if (hIcone != IntPtr.Zero) DestroyIcon(hIcone); }
 
     // escolhe sozinho uma saida para o retorno: fone/alto-falante do PC, nunca HDMI/monitor
@@ -220,7 +239,7 @@ public class RaMotor {
             int i = s.IndexOf('|'); string id = s.Substring(0, i), nome = s.Substring(i + 1).ToLower();
             if (id == padrao) continue;
             if (nome.Contains("hdmi") || nome.Contains("display") || nome.Contains("nvidia") || nome.Contains("amd high") || nome.Contains("intel(r) display")) continue;
-            if (nome.Contains("fone") || nome.Contains("headphone") || nome.Contains("headset")) { melhor = id; break; }
+            if (EhFone(nome)) { melhor = id; break; }
             if (reserva == "") reserva = id;
         }
         string esc = melhor != "" ? melhor : reserva;
@@ -248,10 +267,12 @@ public class RaMotor {
         if (en.GetDefaultAudioEndpoint(0, 0, out src) != 0 || src == null) { SetStatus("sem saida de audio padrao", true); return false; }
         string sid; src.GetId(out sid);
         OrigemNome = RaDisp.NomeDo(src);
-        if (string.IsNullOrEmpty(Destino)) { SetStatus("escolha a saida do retorno no menu", true); return false; }
-        if (Destino == sid) { SetStatus("a saida do retorno e a mesma que vai para a sala: escolha outra", true); return false; }
+        string alvo = AlvoAgora(sid);
+        destinoVisto = Destino;
+        if (string.IsNullOrEmpty(alvo)) { SetStatus("escolha a saida do retorno no menu", true); return false; }
+        if (alvo == sid) { SetStatus("a saida do retorno e a mesma que vai para a sala: escolha outra", true); return false; }
         int st = 0;
-        if (en.GetDevice(Destino, out dst) != 0 || dst == null || dst.GetState(out st) != 0 || st != 1) { SetStatus("a saida do retorno nao esta disponivel", true); return false; }
+        if (en.GetDevice(alvo, out dst) != 0 || dst == null || dst.GetState(out st) != 0 || st != 1) { SetStatus("a saida do retorno nao esta disponivel", true); return false; }
         DestinoNome = RaDisp.NomeDo(dst);
         AjusteVolume = AcordarSaida(dst);
 
@@ -304,7 +325,7 @@ public class RaMotor {
         anelIni = 0; anelQtd = 0; preBuffer = true;
         modoAplicado = null;
         if (capC.Start() != 0 || rndC.Start() != 0) { Fechar(); SetStatus("nao iniciou", true); return false; }
-        srcId = sid; dstAberto = Destino;
+        srcId = sid; dstAberto = alvo;
         SetStatus("ligado", false);
         return true;
     }
@@ -399,12 +420,14 @@ public class RaMotor {
                 if (capC == null) {
                     if (!Abrir()) { Thread.Sleep(1500); continue; }
                 }
-                // saida padrao trocou (AlternarAudio) ou destino trocado no menu: reabre
+                // saida padrao trocou (AlternarAudio), fone apareceu/sumiu ou destino trocado no menu: reabre
                 if ((DateTime.Now - ultimoPadrao).TotalMilliseconds > 1000) {
                     ultimoPadrao = DateTime.Now;
-                    if (RaDisp.Padrao() != srcId) { Fechar(); continue; }
+                    string pd = RaDisp.Padrao();
+                    // fone plugado/desplugado (saida aparece/some) tambem reabre
+                    if (pd != srcId || AlvoAgora(pd) != dstAberto) { Fechar(); continue; }
                 }
-                if (Destino != dstAberto) { Fechar(); continue; }
+                if (Destino != destinoVisto) { Fechar(); continue; }
                 if (modoAplicado != Modo) MontarMatriz();
                 if (!Ciclo()) { Fechar(); SetStatus("reconectando", true); Thread.Sleep(800); continue; }
                 Thread.Sleep(4);
@@ -569,10 +592,12 @@ $miStatus.Enabled = $false
 [void]$menu.Items.Add('-')
 $miOuvir = New-Object System.Windows.Forms.ToolStripMenuItem('Ouvir')
 $miVolume = New-Object System.Windows.Forms.ToolStripMenuItem('Volume do retorno')
-$miSaida = New-Object System.Windows.Forms.ToolStripMenuItem('Saida do retorno (fone)')
+$miSaida = New-Object System.Windows.Forms.ToolStripMenuItem('Saida do retorno')
+$miFone = New-Object System.Windows.Forms.ToolStripMenuItem('Usar o fone sempre que houver um (entrada frontal etc.)')
 [void]$menu.Items.Add($miOuvir)
 [void]$menu.Items.Add($miVolume)
 [void]$menu.Items.Add($miSaida)
+[void]$menu.Items.Add($miFone)
 [void]$menu.Items.Add('-')
 $miSom = $menu.Items.Add('Configuracoes de som do Windows...')
 $miSair = $menu.Items.Add('Sair')
@@ -597,7 +622,8 @@ function Add-ItemOuvir($texto, $modo) {
 
 $menu.add_Opening({
     $miLigar.Checked = $ra.Ligado
-    $st = if (-not $ra.Ligado) { 'Desligado' } elseif ($ra.Erro) { "Problema: $($ra.Status)" } else { "Ouvindo: $($ra.OrigemNome)" }
+    $miFone.Checked = $ra.PreferirFone
+    $st = if (-not $ra.Ligado) { 'Desligado' } elseif ($ra.Erro) { "Problema: $($ra.Status)" } else { "$($ra.OrigemNome)  >  $($ra.DestinoNome)" }
     if ($st.Length -gt 80) { $st = $st.Substring(0, 77) + '...' }
     if ($ra.Ligado -and $ra.AjusteVolume) { $st += "`n($($ra.AjusteVolume))" }
     $miStatus.Text = $st
@@ -633,6 +659,7 @@ $menu.add_Opening({
 })
 
 $miLigar.add_Click({ $ra.Alternar() })
+$miFone.add_Click({ $ra.DefinirPreferirFone(-not $ra.PreferirFone) })
 $miSom.add_Click({ Start-Process 'ms-settings:sound' })
 $miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 $tray.ContextMenuStrip = $menu
