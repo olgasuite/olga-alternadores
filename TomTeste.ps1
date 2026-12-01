@@ -228,7 +228,7 @@ function Get-DescFormato($f) {
 }
 
 # icone = mapa das caixas da sala visto de cima: linha branca = tela; um ponto por canal na posicao dele;
-# o canal tocando fica grande e laranja; parado, tudo cinza
+# o canal tocando fica grande e laranja; os outros (e tudo, quando parado) ficam azuis
 $POS = @{ 'L' = @(5, 10); 'C' = @(16, 8); 'R' = @(27, 10); 'LFE' = @(16, 17); 'Ls' = @(4, 26); 'Rs' = @(28, 26)
           'Lss' = @(3, 19); 'Rss' = @(29, 19); 'Lrs' = @(9, 28); 'Rrs' = @(23, 28); 'Lc' = @(10, 9); 'Rc' = @(22, 9); 'Cs' = @(16, 28) }
 function New-Icone([string[]]$nomes, [int]$ativo) {
@@ -240,7 +240,7 @@ function New-Icone([string[]]$nomes, [int]$ativo) {
     $g.DrawLine($tela, 4, 2, 28, 2); $tela.Dispose()
     if (-not $nomes -or $nomes.Count -eq 0) { $nomes = @('L', 'R') }
     if ($nomes.Count -eq 1) { $nomes = @('C') }
-    $cin = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(150, 150, 150))
+    $cin = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(0, 120, 215))  # azul dos outros icones
     $lar = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 140, 0))
     for ($i = 0; $i -lt $nomes.Count; $i++) {
         $p = $POS[$nomes[$i]]

@@ -146,7 +146,8 @@ public static class OlgaFormato {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
                 var fam = Familia();
-                Color cor = ok ? Color.Black : Color.FromArgb(200, 80, 0);
+                // laranja OLGA (aparece na barra escura e na clara); vermelho se o formato nao confere
+                Color cor = ok ? Color.FromArgb(255, 140, 0) : Color.FromArgb(230, 40, 40);
                 // numero ocupa ~56% da largura (3 digitos: 66%); "kHz" no resto, na linha de base do numero
                 float fr = texto.Length >= 3 ? 0.66f : 0.56f;
                 float alt = s * 0.72f, topo = (s - alt) / 2;

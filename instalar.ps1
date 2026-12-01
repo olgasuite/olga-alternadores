@@ -36,7 +36,12 @@
 # SemOverlayNvidia: desliga a sobreposicao do NVIDIA App/GeForce Experience (o aviso Alt+Z que aparecia no projetor
 # quando algo abre em tela cheia). Guarda os valores anteriores; desmarcar devolve.
 #
-# Nomes: SemOverlayNvidia, ModoSessao, TelaPreta, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# PotPlayerOLGA: aplica as configuracoes do PotPlayer de referencia (PotPlayer\PotPlayer_OLGA.reg, gerado por
+# PotPlayer\exportar_config.ps1: skin, logo OLGA, reproducao sem interrupcoes, legendas, tela cheia...) e copia a
+# logo para a pasta Logos do PotPlayer (UAC). Instala o PotPlayer pelo winget se faltar. Guarda backup das
+# configuracoes anteriores em C:\Scripts\PotPlayer_antes_OLGA.reg; desmarcar devolve.
+#
+# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -114,6 +119,8 @@ $CATALOGO = @(
         Desc = 'Menu completo de sempre, sem "Mostrar mais opcoes". Reinicia o Explorador.' }
     [pscustomobject]@{ Nome = 'SemOverlayNvidia'; Padrao = $true; Titulo = 'Sem sobreposicao da NVIDIA (Alt+Z)';
         Desc = 'Desliga a sobreposicao do NVIDIA App/GeForce Experience, que avisa no projetor em tela cheia.' }
+    [pscustomobject]@{ Nome = 'PotPlayerOLGA'; Padrao = $false; Titulo = 'PotPlayer com as configuracoes OLGA';
+        Desc = 'Skin, logo OLGA, reproducao sem interrupcoes, legendas. Instala o PotPlayer se faltar. Pede administrador.' }
     [pscustomobject]@{ Nome = 'BarraLimpa';    Padrao = $true;  Titulo = 'Barra de tarefas sem distracoes';
         Desc = 'Tira Pesquisar, Visao de Tarefas, Widgets/Noticias, Cortana, Chat, Copilot, Reunir Agora.' }
     [pscustomobject]@{ Nome = 'DetalhesPastas'; Padrao = $false; Titulo = 'Todas as pastas em Detalhes com as mesmas colunas';
@@ -132,6 +139,7 @@ function Test-Instalado([string]$nome) {
     if ($nome -eq 'Monitor') { & schtasks.exe /query /tn 'OLGA_Monitor' 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
     if ($nome -eq 'IconesVisiveis') { return (Test-Path $REGVISIVEIS) }
     if ($nome -eq 'SemOverlayNvidia') { return (Test-Path $REGSEMNV) }
+    if ($nome -eq 'PotPlayerOLGA') { return (Test-Path $REGPOT) }
     return (Test-Path (Join-Path $startup "$nome.lnk"))
 }
 
@@ -496,7 +504,84 @@ function Uninstall-SemOverlayNvidia {
     }
 }
 
+# ---------- PotPlayerOLGA: configuracoes do PotPlayer de referencia + logo OLGA ----------
+# O PotPlayer guarda tudo em HKCU\Software\DAUM\PotPlayerMini64 e regrava ao fechar: sempre fechar antes.
+# A logo so funciona pelo nome de um arquivo dentro de <PotPlayer>\Logos (caminho completo nao pega).
+$REGPOT = 'HKCU:\Software\OLGA\PotPlayerOLGA'
+$POTCHAVE = 'HKCU\Software\DAUM\PotPlayerMini64'
+$POTSECOES = 'Settings|PanScanList|MainShortCutList'
+function Find-PotPlayer {
+    foreach ($d in "$env:ProgramFiles\DAUM\PotPlayer", "${env:ProgramFiles(x86)}\DAUM\PotPlayer") {
+        if (Test-Path (Join-Path $d 'PotPlayerMini64.exe')) { return $d }
+    }
+    return $null
+}
+function Stop-PotPlayer {
+    $p = Get-Process PotPlayerMini64, PotPlayer64 -ErrorAction SilentlyContinue
+    if (-not $p) { return }
+    $p | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(8000) | Out-Null }
+    Get-Process PotPlayerMini64, PotPlayer64 -ErrorAction SilentlyContinue | Stop-Process -Force
+    $script:log += 'PotPlayerOLGA: PotPlayer fechado para aplicar as configuracoes.'
+}
+function Install-PotPlayerOLGA {
+    $reg = Join-Path $origem 'PotPlayer\PotPlayer_OLGA.reg'
+    $logo = Join-Path $origem 'PotPlayer\OLGA.png'
+    if (-not (Test-Path $reg)) { throw 'falta PotPlayer\PotPlayer_OLGA.reg (rodar PotPlayer\exportar_config.ps1 no PC de referencia)' }
+    $dir = Find-PotPlayer
+    if (-not $dir) {
+        if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+            & winget.exe install --id Daum.PotPlayer -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
+            $dir = Find-PotPlayer
+        }
+        if (-not $dir) { throw 'PotPlayer nao esta instalado e o winget nao conseguiu instalar (instalar a mao e repetir)' }
+        $script:log += 'PotPlayerOLGA: PotPlayer instalado pelo winget.'
+    }
+    Stop-PotPlayer
+    if (-not (Test-Path $REGPOT)) {
+        New-Item -Path $REGPOT -Force | Out-Null
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        $bk = Join-Path $dest 'PotPlayer_antes_OLGA.reg'
+        & reg.exe export $POTCHAVE $bk /y 2>$null | Out-Null
+        Set-ItemProperty $REGPOT -Name 'Backup' -Value $(if ($LASTEXITCODE -eq 0) { $bk } else { 'ausente' })
+    }
+    & reg.exe import $reg 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'o reg import das configuracoes falhou' }
+    # logo: Arquivos de Programas -> administrador; copia antes para uma pasta local (o elevado pode nao ver o Drive)
+    $alvo = Join-Path $dir 'Logos\OLGA.png'
+    if ((Test-Path $logo) -and (-not (Test-Path $alvo) -or (Get-FileHash $alvo).Hash -ne (Get-FileHash $logo).Hash)) {
+        $tmp = Join-Path $env:TEMP 'OLGA_potplayer_logo.png'
+        Copy-Item $logo $tmp -Force
+        if (-not (Invoke-RegAdmin "copy /y `"$tmp`" `"$alvo`"")) { $script:log += 'PotPlayerOLGA: logo NAO copiada (pedido de administrador recusado); o PotPlayer mostra a logo padrao.' }
+        Remove-Item $tmp -ErrorAction SilentlyContinue
+    }
+    Set-ItemProperty $REGPOT -Name 'Instalado' -Value (Get-Date -Format 'dd/MM/yyyy HH:mm')
+    $script:log += 'PotPlayerOLGA: configuracoes OLGA aplicadas.'
+}
+function Uninstall-PotPlayerOLGA {
+    if (-not (Test-Path $REGPOT)) { return }
+    Stop-PotPlayer
+    $bk = (Get-ItemProperty $REGPOT -Name 'Backup' -ErrorAction SilentlyContinue).Backup
+    # devolve so as secoes que o pacote mexe (o historico de agora fica)
+    foreach ($s in $POTSECOES -split '\|') { & reg.exe delete "$POTCHAVE\$s" /f 2>$null | Out-Null }
+    if ($bk -and $bk -ne 'ausente' -and (Test-Path $bk)) {
+        $saida = New-Object System.Collections.Generic.List[string]
+        $saida.Add('Windows Registry Editor Version 5.00')
+        $dentro = $false
+        foreach ($l in [IO.File]::ReadAllLines($bk, [Text.Encoding]::Unicode)) {
+            if ($l -match '^\[') { $dentro = $l -match "PotPlayerMini64\\($POTSECOES)\]$" }
+            if ($dentro) { $saida.Add($l) }
+        }
+        $tmp = Join-Path $env:TEMP 'olga_potplayer_volta.reg'
+        [IO.File]::WriteAllLines($tmp, $saida, [Text.Encoding]::Unicode)
+        & reg.exe import $tmp 2>$null | Out-Null
+        Remove-Item $tmp -ErrorAction SilentlyContinue
+        $script:log += 'PotPlayerOLGA: configuracoes anteriores do PotPlayer devolvidas.'
+    }
+    Remove-Item $REGPOT -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function Install-Item([string]$nome) {
+    if ($nome -eq 'PotPlayerOLGA') { Install-PotPlayerOLGA; return }
     if ($nome -eq 'SemOverlayNvidia') { Install-SemOverlayNvidia; return }
     if ($nome -eq 'IconesVisiveis') { Install-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $true; return }
@@ -530,6 +615,7 @@ function Install-Item([string]$nome) {
 }
 
 function Uninstall-Item([string]$nome) {
+    if ($nome -eq 'PotPlayerOLGA') { Uninstall-PotPlayerOLGA; return }
     if ($nome -eq 'SemOverlayNvidia') { Uninstall-SemOverlayNvidia; return }
     if ($nome -eq 'IconesVisiveis') { Uninstall-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $false; return }
