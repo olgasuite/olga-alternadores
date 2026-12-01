@@ -1,0 +1,597 @@
+# ModoSessao.ps1 - liga num clique o que garante uma sessao sem surpresa; clicar de novo devolve tudo
+# Ao ligar: impede suspensao e desligamento do monitor (SetThreadExecutionState), desliga a protecao de
+# tela (sem gravar: um reboot ja devolve), troca o plano de energia para Alto desempenho e, no Windows 10,
+# liga o Assistente de foco em "so alarmes"; deixa mudos os "Sons do sistema" (bip do volume, avisos,
+# notificacoes) em todas as saidas, sem tocar no som dos players. Ao desligar, volta tudo ao que estava.
+# Windows 11: o "Nao incomodar" novo nao tem caminho para programa comum (WNF ignorado, API de sessao de
+# foco restrita); o menu abre a regra do proprio Windows "Nao incomodar automatico em tela inteira".
+# O estado anterior fica em HKCU\Software\OLGA\ModoSessao; se o script abrir com Ligado=1 sobrando
+# (queda ou reboot no meio), restaura tudo antes de comecar.
+# Menu: "Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia" (liga quando um player entra em
+# tela cheia; se ligou sozinho, desliga quando o player fecha ou fica 5 min sem tela cheia) e pausar/retomar o Windows Update (UAC).
+# Trava do mouse (era o TravaMouse): com o modo ligado, o ponteiro fica preso na tela escolhida (padrao: a
+# principal), reaplicando a cada 150 ms se o Windows soltar; Ctrl+Alt+Del solta em emergencia. Submenu
+# "Trava do mouse": travar junto com o modo sessao (padrao), travar agora sem o modo, tela e "esconder o
+# ponteiro parado (3 s)" (cursores do sistema transparentes; recarregados ao abrir, sair e desligar).
+# Icone: play branco em circulo vermelho (ligado) / play cinza em contorno (desligado); cadeadinho laranja
+# no canto quando o mouse esta preso.
+# -Restaurar: so devolve o estado salvo e sai (usado pelo instalar.ps1 ao desinstalar).
+# Arquivo em ASCII puro.
+
+param([switch]$Restaurar)
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessEnumDisp {
+    int EnumAudioEndpoints(int flow, int mask, out ISessColecao col);
+    int GetDefaultAudioEndpoint(int flow, int role, out ISessDisp d);
+}
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class SessEnumDispCo { }
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessColecao { int GetCount(out uint n); int Item(uint i, out ISessDisp d); }
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessDisp {
+    int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    int OpenPropertyStore(int a, out IntPtr ps);
+    int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+}
+[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessGerente2 {
+    int GetAudioSessionControl(); int GetSimpleAudioVolume();
+    int GetSessionEnumerator(out ISessEnum e);
+}
+[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessEnum { int GetCount(out int n); int GetSession(int i, out ISessCtl2 s); }
+[Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessCtl2 {
+    int GetState(); int GetDisplayName(); int SetDisplayName(); int GetIconPath(); int SetIconPath();
+    int GetGroupingParam(); int SetGroupingParam(); int RegisterAudioSessionNotification(); int UnregisterAudioSessionNotification();
+    int GetSessionIdentifier(); int GetSessionInstanceIdentifier(); int GetProcessId();
+    [PreserveSig] int IsSystemSoundsSession();
+}
+[Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessVolume {
+    int SetMasterVolume(float v, ref Guid ctx); int GetMasterVolume(out float v);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid ctx); int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m);
+}
+
+public static class OlgaSessao {
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, ref int v, uint w);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint w);
+    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("ntdll.dll")] static extern int NtQueryWnfStateData(ref ulong nome, IntPtr tipo, IntPtr escopo, out uint carimbo, byte[] buf, ref uint tam);
+    [DllImport("ntdll.dll")] static extern int NtUpdateWnfStateData(ref ulong nome, byte[] buf, uint tam, IntPtr tipo, IntPtr escopo, uint carimbo, uint conferir);
+
+    // ---- suspensao / monitor ----
+    public static void ManterAcordado(bool sim) {
+        // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED ; so ES_CONTINUOUS devolve
+        SetThreadExecutionState(sim ? 0x80000003u : 0x80000000u);
+    }
+
+    // ---- protecao de tela (sem SPIF_UPDATEINIFILE: nao fica gravado) ----
+    public static int ProtecaoAtiva() { int v = 0; SystemParametersInfo(0x10, 0, ref v, 0); return v; }
+    public static void DefinirProtecao(int ativa) { SystemParametersInfo(0x11, (uint)ativa, IntPtr.Zero, 0x2); }   // SPIF_SENDCHANGE
+
+    // ---- Nao perturbe / Assistente de foco (WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED) ----
+    // 0 = desligado, 1 = so prioridade, 2 = so alarmes ; -1 = nao consegui ler
+    const ulong WNF_FOCO = 0x0D83063EA3BF1C75UL;
+    public static int LerFoco() {
+        try {
+            ulong n = WNF_FOCO; uint c; byte[] b = new byte[4]; uint t = 4;
+            int r = NtQueryWnfStateData(ref n, IntPtr.Zero, IntPtr.Zero, out c, b, ref t);
+            if (r != 0) return -1;
+            return t >= 4 ? BitConverter.ToInt32(b, 0) : 0;
+        } catch { return -1; }
+    }
+    public static bool DefinirFoco(int v) {
+        try {
+            ulong n = WNF_FOCO; byte[] b = BitConverter.GetBytes(v);
+            return NtUpdateWnfStateData(ref n, b, 4, IntPtr.Zero, IntPtr.Zero, 0, 0) == 0;
+        } catch { return false; }
+    }
+
+    // ---- "Sons do sistema" (bip do volume, avisos, notificacoes): mudo so nessa sessao do mixer ----
+    // lista = "idDispositivo|mudoAntes;..." para devolver depois
+    public static string SilenciarSistema(string lista) {
+        var antes = new Dictionary<string, string>();
+        foreach (var it in (lista ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)) {
+            int k = it.LastIndexOf('|'); if (k > 0) antes[it.Substring(0, k)] = it.Substring(k + 1);
+        }
+        try {
+            foreach (var par in SessoesSistema()) {
+                bool mudo; par.Value.GetMute(out mudo);
+                if (!antes.ContainsKey(par.Key)) antes[par.Key] = mudo ? "1" : "0";
+                if (!mudo) { Guid g = Guid.Empty; par.Value.SetMute(true, ref g); }
+            }
+        } catch { }
+        var sb = new System.Text.StringBuilder();
+        foreach (var kv in antes) sb.Append(kv.Key).Append('|').Append(kv.Value).Append(';');
+        return sb.ToString();
+    }
+    public static void RestaurarSistema(string lista) {
+        var antes = new Dictionary<string, bool>();
+        foreach (var it in (lista ?? "").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)) {
+            int k = it.LastIndexOf('|'); if (k > 0) antes[it.Substring(0, k)] = it.Substring(k + 1) == "1";
+        }
+        try {
+            foreach (var par in SessoesSistema()) {
+                bool mudo;
+                if (antes.TryGetValue(par.Key, out mudo)) { Guid g = Guid.Empty; par.Value.SetMute(mudo, ref g); }
+            }
+        } catch { }
+    }
+    public static bool SistemaMudo() {
+        try { foreach (var par in SessoesSistema()) { bool m; par.Value.GetMute(out m); if (!m) return false; } } catch { }
+        return true;
+    }
+    // sessao "Sons do sistema" de cada saida de audio ativa
+    static List<KeyValuePair<string, ISessVolume>> SessoesSistema() {
+        var res = new List<KeyValuePair<string, ISessVolume>>();
+        var en = (ISessEnumDisp)(new SessEnumDispCo());
+        ISessColecao col;
+        if (en.EnumAudioEndpoints(0, 1, out col) != 0 || col == null) return res;
+        uint n; col.GetCount(out n);
+        for (uint i = 0; i < n; i++) {
+            ISessDisp d; if (col.Item(i, out d) != 0 || d == null) continue;
+            string id; d.GetId(out id);
+            Guid iid = typeof(ISessGerente2).GUID; object o;
+            if (d.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) continue;
+            ISessEnum se; if (((ISessGerente2)o).GetSessionEnumerator(out se) != 0 || se == null) continue;
+            int c; se.GetCount(out c);
+            for (int j = 0; j < c; j++) {
+                ISessCtl2 ctl; if (se.GetSession(j, out ctl) != 0 || ctl == null) continue;
+                if (ctl.IsSystemSoundsSession() == 0) res.Add(new KeyValuePair<string, ISessVolume>(id, (ISessVolume)ctl));
+            }
+        }
+        return res;
+    }
+
+    // ---- DCP-o-matic Player em tela cheia: janela visivel, sem titulo, do tamanho de um monitor ----
+    public struct RECT { public int L, T, R, B; }
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    delegate bool MonProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonProc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+
+    public static void DpiAware() { SetProcessDPIAware(); }
+
+    static List<RECT> Monitores() {
+        var res = new List<RECT>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, ref RECT rr, IntPtr l) {
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(mi);
+            if (GetMonitorInfo(h, ref mi)) res.Add(mi.rcMonitor);
+            return true;
+        }, IntPtr.Zero);
+        return res;
+    }
+
+    public static bool PlayerTelaCheia(int[] pids) {
+        if (pids == null || pids.Length == 0) return false;
+        var mons = Monitores();
+        bool achou = false;
+        // qualquer janela visivel do player com o retangulo exato de um monitor (o DCP-o-matic Player
+        // em tela cheia nao tem titulo; o PotPlayer tem o nome do arquivo)
+        EnumWindows(delegate (IntPtr h, IntPtr l) {
+            if (!IsWindowVisible(h)) return true;
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (Array.IndexOf(pids, (int)pid) < 0) return true;
+            RECT r; GetWindowRect(h, out r);
+            foreach (var m in mons) if (r.L == m.L && r.T == m.T && r.R == m.R && r.B == m.B) { achou = true; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return achou;
+    }
+}
+'@
+[OlgaSessao]::DpiAware()
+
+# ---- trava do mouse (era o TravaMouse; agora parte do modo sessao) ----
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class OlgaSessaoTela { public string Dev; public bool Principal; public int X, Y, W, H; }
+
+public static class OlgaSessaoTrava {
+    public struct RECT { public int L, T, R, B; }
+    public struct POINT { public int X, Y; }
+    delegate bool MonProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonProc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+    [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT r);
+    [DllImport("user32.dll", EntryPoint = "ClipCursor")] static extern bool ClipCursorNulo(IntPtr r);
+    [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr hcur, uint id);
+    [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int x, int y, int w, int h, byte[] and, byte[] xor);
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint w);
+
+    public static List<OlgaSessaoTela> Telas() {
+        var res = new List<OlgaSessaoTela>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, ref RECT rr, IntPtr l) {
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(mi);
+            if (GetMonitorInfo(h, ref mi)) {
+                var t = new OlgaSessaoTela(); t.Dev = mi.szDevice; t.Principal = (mi.dwFlags & 1) != 0;
+                t.X = mi.rcMonitor.L; t.Y = mi.rcMonitor.T; t.W = mi.rcMonitor.R - mi.rcMonitor.L; t.H = mi.rcMonitor.B - mi.rcMonitor.T;
+                res.Add(t);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return res;
+    }
+    public static OlgaSessaoTela Alvo(string dev) {
+        var ts = Telas();
+        foreach (var t in ts) if (t.Dev == dev) return t;
+        foreach (var t in ts) if (t.Principal) return t;
+        return ts.Count > 0 ? ts[0] : null;
+    }
+    // reaplica se o Windows (troca de janela, UAC, Ctrl+Alt+Del, outro programa) soltou a trava
+    public static void Garantir(OlgaSessaoTela t) {
+        if (t == null) return;
+        RECT a; GetClipCursor(out a);
+        if (a.L == t.X && a.T == t.Y && a.R == t.X + t.W && a.B == t.Y + t.H) return;
+        var r = new RECT(); r.L = t.X; r.T = t.Y; r.R = t.X + t.W; r.B = t.Y + t.H;
+        ClipCursor(ref r);
+    }
+    public static void Soltar() { ClipCursorNulo(IntPtr.Zero); }
+    public static long Posicao() { POINT p; GetCursorPos(out p); return ((long)p.X << 32) | (uint)p.Y; }
+    static readonly uint[] OCR = { 32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651 };
+    public static void EsconderPonteiro() {
+        var and = new byte[128]; for (int i = 0; i < and.Length; i++) and[i] = 0xFF;
+        var xor = new byte[128];
+        foreach (var id in OCR) { IntPtr c = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, xor); if (c != IntPtr.Zero) SetSystemCursor(c, id); }
+    }
+    public static void RestaurarPonteiro() { SystemParametersInfo(0x57, 0, IntPtr.Zero, 0); }   // SPI_SETCURSORS
+}
+'@
+# seguranca: se uma execucao anterior caiu com o ponteiro escondido, ele volta aqui
+[OlgaSessaoTrava]::RestaurarPonteiro()
+
+$REG = 'HKCU:\Software\OLGA\ModoSessao'
+$WU = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+$ALTO = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'   # Alto desempenho (SCHEME_MIN)
+$WIN10 = [Environment]::OSVersion.Version.Build -lt 22000
+
+function Get-Reg([string]$nome, $padrao) {
+    $v = (Get-ItemProperty $REG -Name $nome -ErrorAction SilentlyContinue).$nome
+    if ($null -eq $v) { return $padrao } else { return $v }
+}
+function Set-Reg([string]$nome, $valor) {
+    if (-not (Test-Path $REG)) { New-Item -Path $REG -Force | Out-Null }
+    Set-ItemProperty $REG -Name $nome -Value ([string]$valor)
+}
+
+function Get-PlanoAtivo {
+    $s = (& powercfg.exe /getactivescheme) -join ' '
+    if ($s -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { return $Matches[1].ToLower() }
+    return ''
+}
+
+# devolve o que foi guardado (tambem usado na abertura, se sobrou Ligado=1)
+function Restore-Estado {
+    $plano = Get-Reg 'PlanoAnterior' ''
+    if ($plano) { & powercfg.exe /setactive $plano 2>&1 | Out-Null }
+    $prot = Get-Reg 'ProtecaoAnterior' ''
+    if ($prot -ne '') { [OlgaSessao]::DefinirProtecao([int]$prot) }
+    $foco = Get-Reg 'FocoAnterior' ''
+    if ($foco -ne '' -and [int]$foco -ge 0) { [void][OlgaSessao]::DefinirFoco([int]$foco) }
+    $som = Get-Reg 'SomAnterior' ''
+    if ($som) { [OlgaSessao]::RestaurarSistema($som) }
+    [OlgaSessao]::ManterAcordado($false)
+    Set-Reg 'Ligado' 0
+    foreach ($n in 'PlanoAnterior', 'ProtecaoAnterior', 'FocoAnterior', 'SomAnterior') { Remove-ItemProperty $REG -Name $n -ErrorAction SilentlyContinue }
+}
+
+if ($Restaurar) {
+    [OlgaSessaoTrava]::Soltar()
+    if ((Get-Reg 'Ligado' '0') -eq '1') { Restore-Estado }
+    exit
+}
+
+# uma instancia so
+$mutex = New-Object System.Threading.Mutex($false, 'Local\OLGA_ModoSessao')
+try { $temMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $temMutex = $true }
+if (-not $temMutex) { exit }
+
+# sobrou ligado de uma queda/reboot: devolve tudo antes de comecar
+if ((Get-Reg 'Ligado' '0') -eq '1') { Restore-Estado }
+
+$script:ligado = $false
+$script:automatico = $false
+$script:falhas = @()
+$script:hIcone = [IntPtr]::Zero
+
+# trava do mouse: junto com o modo sessao (opcao, ligada por padrao) ou sozinha ("Travar agora")
+$script:travaManual = $false
+$script:travaAplicada = $false
+$script:escondido = $false
+$script:ultPos = 0L
+$script:paradoDesde = Get-Date
+# o TravaMouse antigo guardava a tela escolhida: aproveita
+if ((Get-Reg 'TravaTela' $null) -eq $null) {
+    $velho = (Get-ItemProperty 'HKCU:\Software\OLGA\TravaMouse' -ErrorAction SilentlyContinue)
+    if ($velho -and $velho.Tela) { Set-Reg 'TravaTela' $velho.Tela }
+    if ($velho -and $velho.Esconder) { Set-Reg 'TravaEsconder' $velho.Esconder }
+}
+function Test-TravaAtiva { return ($script:travaManual -or ($script:ligado -and (Get-Reg 'TravarNaSessao' '1') -eq '1')) }
+function Get-NomeTelaTrava {
+    $t = [OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' ''))
+    if (-not $t) { return 'sem tela' }
+    $i = 0; $n = 0
+    foreach ($x in [OlgaSessaoTrava]::Telas()) { $i++; if ($x.Dev -eq $t.Dev) { $n = $i } }
+    return "tela $n ($($t.W)x$($t.H))" + $(if ($t.Principal) { ' principal' } else { '' })
+}
+function Show-Ponteiro { if ($script:escondido) { [OlgaSessaoTrava]::RestaurarPonteiro(); $script:escondido = $false } }
+
+function New-Icone([bool]$ligado, [bool]$trava) {
+    $bmp = New-Object System.Drawing.Bitmap 32, 32
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $tri = [System.Drawing.Point[]]@((New-Object System.Drawing.Point 12, 8), (New-Object System.Drawing.Point 25, 16), (New-Object System.Drawing.Point 12, 24))
+    if ($ligado) {
+        $v = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(215, 30, 40))
+        $g.FillEllipse($v, 1, 1, 30, 30)
+        $g.FillPolygon([System.Drawing.Brushes]::White, $tri)
+        $v.Dispose()
+    } else {
+        $c = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(140, 140, 140)), 2.5
+        $g.DrawEllipse($c, 2, 2, 28, 28)
+        $g.DrawPolygon($c, $tri)
+        $c.Dispose()
+    }
+    if ($trava) {
+        # cadeadinho laranja no canto: mouse preso
+        $lar = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 140, 0))
+        $pl = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 140, 0)), 2.5
+        $g.FillRectangle([System.Drawing.Brushes]::Black, 17, 15, 15, 17)
+        $g.DrawArc($pl, 20, 15, 9, 10, 180, 180)
+        $g.FillRectangle($lar, 18, 21, 13, 10)
+        $lar.Dispose(); $pl.Dispose()
+    }
+    $g.Dispose()
+    $h = $bmp.GetHicon(); $bmp.Dispose()
+    return $h
+}
+
+function Update-Icone {
+    $trava = Test-TravaAtiva
+    $h = New-Icone $script:ligado $trava
+    $tray.Icon = [System.Drawing.Icon]::FromHandle($h)
+    if ($script:hIcone -ne [IntPtr]::Zero) { [void][OlgaSessao]::DestroyIcon($script:hIcone) }
+    $script:hIcone = $h
+    if ($script:ligado) {
+        $t = 'Sessao: ligada' + $(if ($script:automatico) { ' (Player)' } else { '' }) + $(if ($trava) { ', mouse preso' } else { '' })
+        if ($script:falhas) { $t += ' (sem ' + ($script:falhas -join ', ') + ')' }
+    } else { $t = 'Sessao: desligada' + $(if ($trava) { ', mouse preso' } else { ' (clique para ligar)' }) }
+    if ($t.Length -gt 63) { $t = $t.Substring(0, 60) + '...' }
+    $tray.Text = $t
+}
+
+function Enable-Sessao([bool]$auto) {
+    if ($script:ligado) { return }
+    $script:falhas = @()
+    Set-Reg 'PlanoAnterior' (Get-PlanoAtivo)
+    Set-Reg 'ProtecaoAnterior' ([OlgaSessao]::ProtecaoAtiva())
+    Set-Reg 'FocoAnterior' ([OlgaSessao]::LerFoco())
+    Set-Reg 'Ligado' 1
+    [OlgaSessao]::ManterAcordado($true)
+    [OlgaSessao]::DefinirProtecao(0)
+    & powercfg.exe /setactive $ALTO 2>&1 | Out-Null
+    if ((Get-PlanoAtivo) -ne $ALTO) { $script:falhas += 'Alto desempenho' }
+    # Windows 10: Assistente de foco pelo WNF. Windows 11: o "Nao incomodar" novo nao obedece ao WNF e a API
+    # de sessao de foco e restrita (testado 30/11/2026, build 26200) -> usar a regra do proprio Windows
+    # "Ativar Nao incomodar automaticamente ao usar um aplicativo em tela inteira" (item do menu abre a pagina)
+    if ($WIN10) {
+        if (-not [OlgaSessao]::DefinirFoco(2) -or [OlgaSessao]::LerFoco() -ne 2) { $script:falhas += 'Nao perturbe' }
+    } else { Set-Reg 'FocoAnterior' '' }
+    # sons do sistema (bip do volume, avisos, notificacoes) mudos em todas as saidas
+    Set-Reg 'SomAnterior' ([OlgaSessao]::SilenciarSistema(''))
+    if (-not [OlgaSessao]::SistemaMudo()) { $script:falhas += 'sons do sistema mudos' }
+    $script:ligado = $true
+    $script:automatico = $auto
+    Update-Icone
+    $msg = $(if ($auto) { 'Ligado sozinho: player em tela cheia.' } else { 'Sem suspensao, sem protecao de tela, sons do sistema mudos, Alto desempenho' + $(if ($WIN10) { ', Nao perturbe.' } else { '.' }) })
+    if ($script:falhas) { $msg += ' Nao consegui: ' + ($script:falhas -join ', ') + '.' }
+    $tray.ShowBalloonTip(2500, 'Modo sessao LIGADO', $msg, 'Info')
+}
+
+function Disable-Sessao {
+    if (-not $script:ligado) { return }
+    Restore-Estado
+    $script:ligado = $false
+    $script:automatico = $false
+    $script:falhas = @()
+    Update-Icone
+    $tray.ShowBalloonTip(1500, 'Modo sessao', 'Desligado: tudo voltou ao que estava.', 'Info')
+}
+
+# ---------- Windows Update (administrador) ----------
+function Get-PausaWU {
+    $v = (Get-ItemProperty $WU -Name PauseUpdatesExpiryTime -ErrorAction SilentlyContinue).PauseUpdatesExpiryTime
+    if (-not $v) { return $null }
+    try { $d = [datetime]::Parse($v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal) } catch { return $null }
+    $local = $d.ToLocalTime()
+    if ($local -lt (Get-Date)) { return $null }
+    return $local
+}
+
+function Invoke-WUAdmin([bool]$pausar) {
+    $k = 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+    if ($pausar) {
+        $ini = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $fim = (Get-Date).AddDays(7).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $cmds = @()
+        foreach ($p in @(@('PauseUpdatesStartTime', $ini), @('PauseUpdatesExpiryTime', $fim),
+                         @('PauseFeatureUpdatesStartTime', $ini), @('PauseFeatureUpdatesEndTime', $fim),
+                         @('PauseQualityUpdatesStartTime', $ini), @('PauseQualityUpdatesEndTime', $fim))) {
+            $cmds += "reg add `"$k`" /v $($p[0]) /t REG_SZ /d $($p[1]) /f"
+        }
+    } else {
+        $cmds = foreach ($n in 'PauseUpdatesStartTime', 'PauseUpdatesExpiryTime', 'PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'PauseQualityUpdatesStartTime', 'PauseQualityUpdatesEndTime') {
+            "reg delete `"$k`" /v $n /f"
+        }
+    }
+    try {
+        $p = Start-Process cmd.exe -ArgumentList ('/c ' + ($cmds -join ' & ')) -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        $ok = $true
+    } catch { $ok = $false }
+    if (-not $ok) { $tray.ShowBalloonTip(2500, 'Windows Update', 'O pedido de administrador foi recusado.', 'Warning'); return }
+    $d = Get-PausaWU
+    if ($pausar) { $tray.ShowBalloonTip(2500, 'Windows Update', $(if ($d) { 'Pausado ate ' + $d.ToString('dd/MM HH:mm') + '.' } else { 'Nao consegui confirmar a pausa.' }), 'Info') }
+    else { $tray.ShowBalloonTip(2500, 'Windows Update', $(if ($d) { 'Ainda aparece pausado.' } else { 'Retomado.' }), 'Info') }
+}
+
+# ---------- bandeja ----------
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miLigar = $menu.Items.Add('Modo sessao ligado')
+$miAuto = $menu.Items.Add('Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia')
+if (-not $WIN10) {
+    $miDnd = $menu.Items.Add('Nao perturbe automatico em tela cheia (Windows 11)...')
+    $miDnd.ToolTipText = 'Configuracoes > Notificacoes > Ativar Nao incomodar automaticamente > Ao usar um aplicativo no modo de tela inteira'
+    $miDnd.add_Click({ Start-Process 'ms-settings:notifications' })
+}
+[void]$menu.Items.Add('-')
+$miTrava = New-Object System.Windows.Forms.ToolStripMenuItem 'Trava do mouse'
+$miTravaSessao = New-Object System.Windows.Forms.ToolStripMenuItem 'Travar junto com o modo sessao'
+$miTravaAgora = New-Object System.Windows.Forms.ToolStripMenuItem 'Travar agora (sem o modo sessao)'
+$miTravaTelas = New-Object System.Windows.Forms.ToolStripMenuItem 'Prender na tela:'
+[void]$miTravaTelas.DropDownItems.Add('...')
+$miEsconder = New-Object System.Windows.Forms.ToolStripMenuItem 'Esconder o ponteiro parado (3 s)'
+$miEsconder.ToolTipText = 'Para o modo Duplicar, quando a trava nao adianta. Vale com a trava ativa.'
+[void]$miTrava.DropDownItems.Add($miTravaSessao)
+[void]$miTrava.DropDownItems.Add($miTravaAgora)
+[void]$miTrava.DropDownItems.Add($miTravaTelas)
+[void]$miTrava.DropDownItems.Add($miEsconder)
+[void]$miTrava.DropDownItems.Add('-')
+$miTravaInfo = $miTrava.DropDownItems.Add('Ctrl+Alt+Del solta a trava em emergencia'); $miTravaInfo.Enabled = $false
+[void]$menu.Items.Add($miTrava)
+$miTravaSessao.add_Click({ Set-Reg 'TravarNaSessao' $(if ((Get-Reg 'TravarNaSessao' '1') -eq '1') { 0 } else { 1 }); Update-Icone })
+$miTravaAgora.add_Click({ $script:travaManual = -not $script:travaManual; Update-Icone })
+$miEsconder.add_Click({
+    $novo = (Get-Reg 'TravaEsconder' '0') -ne '1'
+    Set-Reg 'TravaEsconder' $(if ($novo) { 1 } else { 0 })
+    if (-not $novo) { Show-Ponteiro } else { $script:paradoDesde = Get-Date }
+})
+[void]$menu.Items.Add('-')
+$miWU = $menu.Items.Add('Pausar Windows Update por 7 dias (administrador)')
+$miWURet = $menu.Items.Add('Retomar Windows Update (administrador)')
+[void]$menu.Items.Add('-')
+$miSair = $menu.Items.Add('Sair')
+$miLigar.add_Click({ if ($script:ligado) { Disable-Sessao } else { Enable-Sessao $false } })
+$miAuto.add_Click({ Set-Reg 'LigarSozinho' $(if ((Get-Reg 'LigarSozinho' '1') -eq '1') { 0 } else { 1 }) })
+$miWU.add_Click({ Invoke-WUAdmin $true })
+$miWURet.add_Click({ Invoke-WUAdmin $false })
+$miSair.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
+$menu.add_Opening({
+    Show-Ponteiro
+    $miLigar.Checked = $script:ligado
+    $miAuto.Checked = (Get-Reg 'LigarSozinho' '1') -eq '1'
+    $miTrava.Checked = Test-TravaAtiva
+    $miTrava.Text = 'Trava do mouse' + $(if (Test-TravaAtiva) { ' (presa na ' + (Get-NomeTelaTrava) + ')' } else { '' })
+    $miTravaSessao.Checked = (Get-Reg 'TravarNaSessao' '1') -eq '1'
+    $miTravaAgora.Checked = $script:travaManual
+    $miEsconder.Checked = (Get-Reg 'TravaEsconder' '0') -eq '1'
+    $miTravaTelas.DropDownItems.Clear()
+    $alvo = [OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' ''))
+    $n = 0
+    foreach ($t in [OlgaSessaoTrava]::Telas()) {
+        $n++
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem ("Tela $n - $($t.W)x$($t.H)" + $(if ($t.Principal) { ' (principal)' } else { '' }))
+        $mi.Tag = $t.Dev
+        $mi.Checked = $alvo -and $alvo.Dev -eq $t.Dev
+        $mi.add_Click({ param($s, $a) Set-Reg 'TravaTela' $s.Tag })
+        [void]$miTravaTelas.DropDownItems.Add($mi)
+    }
+    $d = Get-PausaWU
+    $miWU.Text = $(if ($d) { 'Windows Update pausado ate ' + $d.ToString('dd/MM HH:mm') + ' (pausar mais 7 dias)' } else { 'Pausar Windows Update por 7 dias (administrador)' })
+    $miWURet.Enabled = [bool]$d
+})
+$tray.ContextMenuStrip = $menu
+$tray.add_MouseClick({
+    param($s, $e)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { if ($script:ligado) { Disable-Sessao } else { Enable-Sessao $false } }
+})
+Update-Icone
+$tray.Visible = $true
+
+# liga sozinho com um player (DCP-o-matic Player ou PotPlayer) em tela cheia; se ligou sozinho, desliga
+# quando o player fecha ou quando nenhum player fica em tela cheia por 5 min (o PotPlayer costuma ficar aberto)
+$PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
+$script:ultimaTelaCheia = Get-Date
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 2000
+$timer.add_Tick({
+    # saida de audio trocada no meio da sessao: os sons do sistema da nova saida tambem ficam mudos
+    if ($script:ligado) {
+        $l0 = Get-Reg 'SomAnterior' ''
+        $l1 = [OlgaSessao]::SilenciarSistema($l0)
+        if ($l1 -ne $l0) { Set-Reg 'SomAnterior' $l1 }
+    }
+    if ((Get-Reg 'LigarSozinho' '1') -ne '1') { return }
+    $pids = @(Get-Process -Name $PLAYERS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $cheia = $pids.Count -and [OlgaSessao]::PlayerTelaCheia([int[]]$pids)
+    if ($cheia) { $script:ultimaTelaCheia = Get-Date }
+    if (-not $script:ligado) {
+        if ($cheia) { Enable-Sessao $true }
+    } elseif ($script:automatico -and (-not $pids.Count -or ((Get-Date) - $script:ultimaTelaCheia).TotalMinutes -ge 5)) {
+        Disable-Sessao
+    }
+})
+$timer.Start()
+
+# 150 ms: aplica/reaplica a trava do mouse e cuida do "esconder o ponteiro parado"
+$timerTrava = New-Object System.Windows.Forms.Timer
+$timerTrava.Interval = 150
+$timerTrava.add_Tick({
+    $ativa = Test-TravaAtiva
+    if ($ativa) {
+        [OlgaSessaoTrava]::Garantir([OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' '')))
+        if (-not $script:travaAplicada) { $script:travaAplicada = $true; Update-Icone }
+        if ((Get-Reg 'TravaEsconder' '0') -eq '1') {
+            $pos = [OlgaSessaoTrava]::Posicao()
+            if ($pos -ne $script:ultPos) { $script:ultPos = $pos; $script:paradoDesde = Get-Date; Show-Ponteiro }
+            elseif (-not $script:escondido -and ((Get-Date) - $script:paradoDesde).TotalSeconds -ge 3) {
+                [OlgaSessaoTrava]::EsconderPonteiro(); $script:escondido = $true
+            }
+        }
+    } elseif ($script:travaAplicada) {
+        [OlgaSessaoTrava]::Soltar(); Show-Ponteiro
+        $script:travaAplicada = $false; Update-Icone
+    }
+})
+$timerTrava.Start()
+
+# Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'ModoSessao', 8) } catch { }
+
+[System.Windows.Forms.Application]::Run()
+
+$timer.Stop()
+$timerTrava.Stop()
+[OlgaSessaoTrava]::Soltar()
+[OlgaSessaoTrava]::RestaurarPonteiro()
+if ($script:ligado) { Restore-Estado }
+$tray.Dispose()
+if ($script:hIcone -ne [IntPtr]::Zero) { [void][OlgaSessao]::DestroyIcon($script:hIcone) }
+$mutex.ReleaseMutex()

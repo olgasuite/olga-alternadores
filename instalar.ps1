@@ -18,7 +18,25 @@
 # elevado pela tarefa agendada OLGA_Monitor (no logon). Instalar/remover pede administrador (um UAC).
 # Desinstalar nao remove o PawnIO (sai em Aplicativos instalados, se quiser).
 #
-# Nomes: AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# ModoSessao: clique liga/desliga o modo sessao (sem suspensao nem desligar o monitor, sem protecao de tela,
+# plano Alto desempenho, Nao perturbe so alarmes); liga sozinho com o DCP-o-matic Player ou o PotPlayer em
+# tela cheia. Menu pausa/retoma o Windows Update (UAC) e tem a trava do mouse (o antigo TravaMouse, que o
+# instalar remove ao instalar o ModoSessao). Desinstalar devolve tudo (ModoSessao.ps1 -Restaurar).
+#
+# TelaPreta: clique cobre a 2a tela de preto; menu escolhe Logo OLGA, Framing (borda, cantos, 5%/10%,
+# formato real), barras de cor, escala de cinza, branco 100%, cinza 18% e a tela. Fecha sozinha se um player
+# (DCP-o-matic/PotPlayer) entra em tela cheia na mesma tela. Usa OLGA_logo.png.
+#
+# TomTeste: pink noise num canal por vez, no formato exato da saida (waveOut), -20 ou -30 dBFS RMS; LFE em
+# passa-baixa 120 Hz; ciclo automatico 3 s por canal; para se a saida mudar.
+#
+# FormatoAudio: icone com a taxa da saida (verde = 48 kHz e canais do Esperado; ambar = nao confere); menu troca
+# 44.1/16, 48/16, 48/24, 96/24 pelo IPolicyConfig (sem administrador), 'Manter 48/24' e Esperado 5.1/7.1/estereo.
+#
+# SemOverlayNvidia: desliga a sobreposicao do NVIDIA App/GeForce Experience (o aviso Alt+Z que aparecia no projetor
+# quando algo abre em tela cheia). Guarda os valores anteriores; desmarcar devolve.
+#
+# Nomes: SemOverlayNvidia, ModoSessao, TelaPreta, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -64,6 +82,8 @@ $VISTADETALHES = 'HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPHx8fEUAAAAAAAAAAAAAAAAAA
 
 # Nome = arquivo .ps1/.vbs (EjetarMenu usa os arquivos do EjetarDisco); Padrao = marcado na 1a instalacao
 $CATALOGO = @(
+    [pscustomobject]@{ Nome = 'ModoSessao';    Padrao = $true;  Titulo = 'Modo sessao (sem suspensao, sem avisos)';
+        Desc = 'Clique: sem suspensao, sons do sistema mudos, mouse preso na tela principal. Liga sozinho com o player.' }
     [pscustomobject]@{ Nome = 'AlternarTela';  Padrao = $true;  Titulo = 'Duplicar / Estender tela';
         Desc = 'Clique alterna a projecao entre Duplicar e Estender.' }
     [pscustomobject]@{ Nome = 'AlternarAudio'; Padrao = $true;  Titulo = 'Saida de audio + mudo';
@@ -80,12 +100,20 @@ $CATALOGO = @(
         Desc = 'Icone e um mini VU ao vivo; clique mostra/esconde o medidor por canal (pico, CLIP, canal mudo).' }
     [pscustomobject]@{ Nome = 'Monitor';       Padrao = $true;  Titulo = 'Monitor do PC (temperatura, uso, discos, rede)';
         Desc = 'Icone = temperatura da CPU; clique mostra CPU, RAM, video, discos, ipconfig. Pede administrador.' }
+    [pscustomobject]@{ Nome = 'TelaPreta';     Padrao = $false; Titulo = 'Tela preta / padroes de teste na 2a tela';
+        Desc = 'Clique: preto no projetor entre sessoes. Menu: Framing, barras, cinzas, logo. Sai da frente do player.' }
+    [pscustomobject]@{ Nome = 'TomTeste';      Padrao = $false; Titulo = 'Tom de teste por canal (pink noise)';
+        Desc = 'Clique: proximo canal (L R C LFE Ls Rs) a -20 dBFS. Confere o roteamento da sala com o VU.' }
+    [pscustomobject]@{ Nome = 'FormatoAudio';  Padrao = $false; Titulo = 'Formato da saida de audio (kHz / bits)';
+        Desc = 'Icone mostra a taxa (verde = 48 kHz e canais certos). Menu troca 44.1/48/96 e 16/24 bits.' }
     [pscustomobject]@{ Nome = 'TaxaTela';     Padrao = $true;  Titulo = 'Taxa de atualizacao (Hz)';
         Desc = 'Clique escolhe a taxa; a troca so acontece ao parar de clicar.' }
     [pscustomobject]@{ Nome = 'TelaScope';     Padrao = $false; Titulo = 'Tela Scope 1920x804 / 1920x1080 (2a tela)';
         Desc = 'Precisa da resolucao 1920x804 criada no painel da placa de video.' }
     [pscustomobject]@{ Nome = 'MenuClassico';  Padrao = $false; Titulo = 'Menu classico no clique direito (Windows 11)' + $(if ($WIN11) { '' } else { ' - sem efeito no Win10' });
         Desc = 'Menu completo de sempre, sem "Mostrar mais opcoes". Reinicia o Explorador.' }
+    [pscustomobject]@{ Nome = 'SemOverlayNvidia'; Padrao = $true; Titulo = 'Sem sobreposicao da NVIDIA (Alt+Z)';
+        Desc = 'Desliga a sobreposicao do NVIDIA App/GeForce Experience, que avisa no projetor em tela cheia.' }
     [pscustomobject]@{ Nome = 'BarraLimpa';    Padrao = $true;  Titulo = 'Barra de tarefas sem distracoes';
         Desc = 'Tira Pesquisar, Visao de Tarefas, Widgets/Noticias, Cortana, Chat, Copilot, Reunir Agora.' }
     [pscustomobject]@{ Nome = 'DetalhesPastas'; Padrao = $false; Titulo = 'Todas as pastas em Detalhes com as mesmas colunas';
@@ -103,6 +131,7 @@ function Test-Instalado([string]$nome) {
     if ($nome -eq 'BarraLimpa') { return (Test-Path $REGBARRA) }
     if ($nome -eq 'Monitor') { & schtasks.exe /query /tn 'OLGA_Monitor' 2>&1 | Out-Null; return ($LASTEXITCODE -eq 0) }
     if ($nome -eq 'IconesVisiveis') { return (Test-Path $REGVISIVEIS) }
+    if ($nome -eq 'SemOverlayNvidia') { return (Test-Path $REGSEMNV) }
     return (Test-Path (Join-Path $startup "$nome.lnk"))
 }
 
@@ -119,6 +148,8 @@ function Copy-Arquivos([string]$nome) {
     # comum a todos os icones: ligacao com a Barra OLGA
     $bc = Join-Path $origem 'BarraCliente.ps1'
     if (Test-Path $bc) { Copy-Item $bc $dest -Force }
+    # TelaPreta: logo usada no "Logo OLGA" e no Framing
+    if ($nome -eq 'TelaPreta' -and (Test-Path (Join-Path $origem 'OLGA_logo.png'))) { Copy-Item (Join-Path $origem 'OLGA_logo.png') $dest -Force }
 }
 
 # ---------- IconesVisiveis: icones sempre a mostra (sem a setinha ^) ----------
@@ -425,7 +456,48 @@ Out-Log 'Monitor: tarefa OLGA_Monitor criada e iniciada (elevada, no logon).'
     if (Test-Path $log) { $script:log += @(Get-Content $log) }
 }
 
+# ---------- SemOverlayNvidia: desliga a sobreposicao do NVIDIA App / GeForce Experience ----------
+# Chave achada comparando antes/depois do botao do NVIDIA App (30/11/2026): NVSPCAPS IsShadowPlayEnabled e
+# IsShadowPlayEnabledUser (REG_BINARY 4 bytes, 1 = ligada). So a chave nao basta: os nvcontainer da sessao do
+# usuario guardam o valor em memoria e reabrem a sobreposicao; fechando-os, o servico os reabre ja sem ela.
+$REGSEMNV = 'HKCU:\Software\OLGA\SemOverlayNvidia'
+$NVSPCAPS = 'HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS'
+function Restart-NvidiaUsuario {
+    Get-CimInstance Win32_Process -Filter "Name='nvcontainer.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+        $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
+        if ($o -and $o.User -eq $env:USERNAME) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+    Get-Process 'NVIDIA Overlay', 'nvsphelper64' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+function Install-SemOverlayNvidia {
+    if (-not (Test-Path $NVSPCAPS)) { $script:log += 'SemOverlayNvidia: NVIDIA App/GeForce Experience nao encontrado; nada a fazer.'; return }
+    $v = Get-ItemProperty $NVSPCAPS
+    if (-not (Test-Path $REGSEMNV)) {
+        New-Item -Path $REGSEMNV -Force | Out-Null
+        foreach ($n in 'IsShadowPlayEnabled', 'IsShadowPlayEnabledUser') {
+            $antes = $(if ($null -eq $v.$n) { 'ausente' } else { (@($v.$n) | ForEach-Object { $_ }) -join ',' })
+            New-ItemProperty $REGSEMNV -Name $n -Value $antes -PropertyType String -Force | Out-Null
+        }
+    }
+    foreach ($n in 'IsShadowPlayEnabled', 'IsShadowPlayEnabledUser') { Set-ItemProperty $NVSPCAPS -Name $n -Value ([byte[]](0, 0, 0, 0)) -Type Binary }
+    Restart-NvidiaUsuario
+    $script:log += 'SemOverlayNvidia: sobreposicao da NVIDIA desligada.'
+}
+function Uninstall-SemOverlayNvidia {
+    if (Test-Path $REGSEMNV) {
+        $ant = Get-ItemProperty $REGSEMNV
+        foreach ($n in 'IsShadowPlayEnabled', 'IsShadowPlayEnabledUser') {
+            $a = $ant.$n
+            if ($a -eq 'ausente') { Remove-ItemProperty $NVSPCAPS -Name $n -ErrorAction SilentlyContinue }
+            elseif ($a) { Set-ItemProperty $NVSPCAPS -Name $n -Value ([byte[]]($a -split ',' | ForEach-Object { [byte]$_ })) -Type Binary }
+        }
+        Remove-Item $REGSEMNV -Recurse -Force -ErrorAction SilentlyContinue
+        Restart-NvidiaUsuario
+    }
+}
+
 function Install-Item([string]$nome) {
+    if ($nome -eq 'SemOverlayNvidia') { Install-SemOverlayNvidia; return }
     if ($nome -eq 'IconesVisiveis') { Install-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $true; return }
     if ($nome -eq 'BarraLimpa') { Install-BarraLimpa; return }
@@ -453,9 +525,12 @@ function Install-Item([string]$nome) {
     $lnk.Save()
     Start-Process wscript.exe -ArgumentList "`"$(Join-Path $dest "$nome.vbs")`""
     if ($nome -eq 'Lixeira') { Set-LixeiraNaAreaDeTrabalho $false }
+    # a trava do mouse agora faz parte do ModoSessao: remove o icone TravaMouse antigo, se existir
+    if ($nome -eq 'ModoSessao' -and (Test-Path (Join-Path $startup 'TravaMouse.lnk'))) { Uninstall-Item 'TravaMouse'; $script:log += 'TravaMouse antigo removido (agora esta no menu do ModoSessao).' }
 }
 
 function Uninstall-Item([string]$nome) {
+    if ($nome -eq 'SemOverlayNvidia') { Uninstall-SemOverlayNvidia; return }
     if ($nome -eq 'IconesVisiveis') { Uninstall-IconesVisiveis; return }
     if ($nome -eq 'Monitor') { Invoke-MonitorAdmin $false; return }
     if ($nome -eq 'BarraLimpa') { Uninstall-BarraLimpa; return }
@@ -471,6 +546,10 @@ function Uninstall-Item([string]$nome) {
         return
     }
     Stop-Icone $nome
+    # ModoSessao fechado a forca com o modo ligado: devolve plano de energia, protecao de tela e Nao perturbe
+    if ($nome -eq 'ModoSessao' -and (Test-Path "$dest\ModoSessao.ps1")) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest\ModoSessao.ps1" -Restaurar
+    }
     if ($nome -eq 'Lixeira') { Set-LixeiraNaAreaDeTrabalho $true }
     if ($nome -eq 'IconesDesktop') { Show-IconesDesktop }
     Remove-Item (Join-Path $startup "$nome.lnk") -Force -ErrorAction SilentlyContinue

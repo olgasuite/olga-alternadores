@@ -150,20 +150,21 @@ public class OlgaBarraForm : Form {
     }
 
     // ---------- mostrar / esconder ----------
-    // sempre no monitor principal
+    // sempre no monitor principal. A animacao e de transparencia (esmaecer), sempre no lugar final:
+    // deslizar para cima/baixo atravessava a tela que fica ACIMA da principal (o projetor) - 30/11/2026
     void Posicionar(bool inicio) {
         var tela = Screen.PrimaryScreen.WorkingArea;
         Height = ALT;
         Left = tela.Left + (tela.Width - Width) / 2;
         alvoTop = tela.Top;
-        if (inicio) Top = tela.Top - ALT;
+        Top = tela.Top;
     }
 
     public void Mostrar() {
         Reordenar();
         Posicionar(!Visible);
         Text = "OLGA_Barra";
-        if (!Visible) Show();
+        if (!Visible) { Opacity = 0; Show(); }
         Activate();
         passo = 1;
         ultDentro = DateTime.Now.AddSeconds(2);   // da tempo de levar o mouse ate ela
@@ -201,11 +202,11 @@ public class OlgaBarraForm : Form {
             return;
         }
         if (passo == 1) {
-            Top = Math.Min(alvoTop, Top + 8);
-            if (Top >= alvoTop) passo = 0;
+            Opacity = Math.Min(1.0, Opacity + 0.17);
+            if (Opacity >= 1.0) passo = 0;
         } else if (passo == -1) {
-            Top -= 8;
-            if (Top <= alvoTop - ALT) { Hide(); Text = "OLGA_Barra_oculta"; passo = 0; sobre = -1; }
+            Opacity = Math.Max(0.0, Opacity - 0.17);
+            if (Opacity <= 0.0) { Hide(); Text = "OLGA_Barra_oculta"; passo = 0; sobre = -1; }
             return;
         }
         var r = Bounds; r.Inflate(6, 6);
