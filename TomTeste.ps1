@@ -5,6 +5,10 @@
 # 85 dBC por canal de tela) ou -30 dBFS. O LFE recebe pink noise em passa-baixa (~120 Hz), no mesmo RMS.
 # Clique: proximo canal (L > R > C > LFE > Ls > Rs > parado). Menu: cada canal, ciclo automatico (3 s por
 # canal, uma volta), nivel -20/-30 e Parar. Para sozinho se a saida padrao mudar.
+# Sinal (menu): pink noise ou VOZ (channel ID): uma voz (Windows, de preferencia pt-BR) diz o nome do
+# canal ("Esquerdo", "Centro", "Surround direito"...) so naquele canal, repetindo; no LFE, em vez de voz,
+# tres pulsos de 50 Hz (voz no subwoofer nao se entende). Pico da voz = nivel + 14 dB (-20 -> -6 dBFS).
+# No ciclo automatico com voz, cada canal fica uma repeticao inteira.
 # Icone: mapa das caixas da sala visto de cima (linha branca = tela; um ponto por canal); o canal tocando
 # fica grande e laranja; parado, tudo cinza.
 # Arquivo em ASCII puro.
@@ -144,6 +148,48 @@ public static class OlgaTom {
         return pcm;
     }
 
+    // CHANNEL ID: voz (PCM 16 bits mono na taxa da saida, ja sintetizada) so no canal escolhido, com silencio
+    // em volta, em loop. Corta o silencio da sintese e normaliza o pico em (dbfs + 14). LFE: tres pulsos de 50 Hz.
+    public static byte[] GerarVoz(TomFormato f, int canal, double dbfs, byte[] mono) {
+        int taxa = f.Taxa, nc = f.Canais;
+        double[] v;
+        bool lfe = canal < f.Nomes.Length && f.Nomes[canal] == "LFE";
+        if (lfe || mono == null || mono.Length < 4) {
+            // 3 pulsos de 250 ms com rampas de 15 ms, 150 ms entre eles, RMS do pulso = dbfs
+            int pul = taxa / 4, gap = taxa * 15 / 100, ramp = taxa * 15 / 1000;
+            v = new double[3 * pul + 2 * gap];
+            double a = Math.Pow(10, dbfs / 20.0) * Math.Sqrt(2);
+            for (int k = 0; k < 3; k++)
+                for (int i = 0; i < pul; i++) {
+                    double env = Math.Min(1.0, Math.Min((double)i / ramp, (double)(pul - 1 - i) / ramp));
+                    v[k * (pul + gap) + i] = a * env * Math.Sin(2 * Math.PI * 50 * i / taxa);
+                }
+        } else {
+            int n = mono.Length / 2;
+            var x = new double[n];
+            double pico = 0;
+            for (int i = 0; i < n; i++) { x[i] = (short)(mono[2 * i] | (mono[2 * i + 1] << 8)) / 32768.0; pico = Math.Max(pico, Math.Abs(x[i])); }
+            if (pico <= 0) return Gerar(f, canal, dbfs);
+            int ini = 0, fim = n - 1;
+            while (ini < n && Math.Abs(x[ini]) < pico * 0.02) ini++;
+            while (fim > ini && Math.Abs(x[fim]) < pico * 0.02) fim--;
+            ini = Math.Max(0, ini - taxa / 50); fim = Math.Min(n - 1, fim + taxa / 20);
+            double g = Math.Pow(10, (dbfs + 14) / 20.0) / pico;
+            v = new double[fim - ini + 1];
+            for (int i = 0; i < v.Length; i++) v[i] = x[ini + i] * g;
+        }
+        // 0,3 s de silencio, o sinal, e silencio ate completar (no minimo 2,5 s; ~1,2 s de pausa entre as falas)
+        int antes = taxa * 3 / 10;
+        int total = Math.Max(taxa * 5 / 2, antes + v.Length + taxa * 6 / 5);
+        var pcm = new byte[total * nc * 2];
+        for (int i = 0; i < v.Length; i++) {
+            short s = (short)Math.Max(-32767, Math.Min(32767, Math.Round(v[i] * 32767)));
+            int o = ((antes + i) * nc + canal) * 2;
+            pcm[o] = (byte)(s & 0xFF); pcm[o + 1] = (byte)((s >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
     // ---- reproducao em loop pelo waveOut (o SoundPlayer nao aceita WAVE_FORMAT_EXTENSIBLE) ----
     [StructLayout(LayoutKind.Sequential, Pack = 2)]
     struct WFEX {
@@ -218,8 +264,34 @@ $script:fmt = $null
 $script:ciclo = $false
 $script:cicloT = Get-Date
 $script:hIcone = [IntPtr]::Zero
+$script:dur = 4.0
 
 function Get-Nivel { [int](Get-Reg 'Nivel' '-20') }
+function Get-Sinal { [string](Get-Reg 'Sinal' 'ruido') }   # 'ruido' (pink noise) ou 'voz' (channel ID)
+
+# nome falado de cada canal (cinema)
+$FALA = @{ 'L' = 'Esquerdo'; 'R' = 'Direito'; 'C' = 'Centro'; 'LFE' = 'Subwoofer'; 'Ls' = 'Surround esquerdo'; 'Rs' = 'Surround direito'
+           'Lss' = 'Surround lateral esquerdo'; 'Rss' = 'Surround lateral direito'; 'Lrs' = 'Surround traseiro esquerdo'
+           'Rrs' = 'Surround traseiro direito'; 'Lc' = 'Centro esquerdo'; 'Rc' = 'Centro direito'; 'Cs' = 'Surround central'; 'M' = 'Mono' }
+$script:voz = $null
+# fala o texto em memoria: PCM 16 bits mono na taxa pedida ($null se nao houver voz instalada)
+function Get-Fala([string]$texto, [int]$taxa) {
+    try {
+        if (-not $script:voz) {
+            Add-Type -AssemblyName System.Speech
+            $script:voz = New-Object System.Speech.Synthesis.SpeechSynthesizer
+            $pt = $script:voz.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq 'pt-BR' } | Select-Object -First 1
+            if ($pt) { $script:voz.SelectVoice($pt.VoiceInfo.Name) }
+            $script:voz.Rate = -1
+        }
+        $ms = New-Object System.IO.MemoryStream
+        $fi = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo $taxa, ([System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen), ([System.Speech.AudioFormat.AudioChannel]::Mono)
+        $script:voz.SetOutputToAudioStream($ms, $fi)
+        $script:voz.Speak($texto)
+        $script:voz.SetOutputToNull()
+        return ,$ms.ToArray()
+    } catch { return $null }
+}
 
 function Get-DescFormato($f) {
     if (-not $f) { return 'sem saida' }
@@ -266,7 +338,8 @@ function Update-Icone {
     if ($script:hIcone -ne [IntPtr]::Zero) { [void][OlgaTom]::DestroyIcon($script:hIcone) }
     $script:hIcone = $h
     $f = $(if ($script:fmt) { $script:fmt } else { [OlgaTom]::Formato() })
-    $t = $(if ($nome) { "TomTeste: $nome $(Get-Nivel) dBFS ($(Get-DescFormato $f))" + $(if ($script:ciclo) { ' ciclo' } else { '' }) } else { "TomTeste: parado ($(Get-DescFormato $f))" })
+    $sinal = $(if ((Get-Sinal) -eq 'voz') { 'voz ' } else { '' })
+    $t = $(if ($nome) { "TomTeste: $sinal$nome $(Get-Nivel) dBFS ($(Get-DescFormato $f))" + $(if ($script:ciclo) { ' ciclo' } else { '' }) } else { "TomTeste: parado, $(if ($sinal) { 'voz' } else { 'ruido' }) ($(Get-DescFormato $f))" })
     if ($t.Length -gt 63) { $t = $t.Substring(0, 60) + '...' }
     $tray.Text = $t
 }
@@ -282,7 +355,20 @@ function Start-Tom([int]$c) {
     $script:fmt = [OlgaTom]::Formato()
     if (-not $script:fmt -or $c -lt 0 -or $c -ge $script:fmt.Canais) { Stop-Tom; return }
     $r = -1
-    try { $r = [OlgaTom]::Tocar($script:fmt, [OlgaTom]::Gerar($script:fmt, $c, (Get-Nivel))) } catch { $r = -1 }
+    try {
+        if ((Get-Sinal) -eq 'voz') {
+            $nm = $script:fmt.Nomes[$c]
+            $texto = $(if ($FALA[$nm]) { $FALA[$nm] } else { 'Canal ' + ($c + 1) })
+            $mono = $(if ($nm -eq 'LFE') { $null } else { Get-Fala $texto $script:fmt.Taxa })
+            if ($nm -ne 'LFE' -and -not $mono) { $tray.ShowBalloonTip(3000, 'TomTeste', 'Sem voz do Windows instalada: tocando pink noise.', 'Warning') }
+            $pcm = $(if ($nm -ne 'LFE' -and -not $mono) { [OlgaTom]::Gerar($script:fmt, $c, (Get-Nivel)) } else { [OlgaTom]::GerarVoz($script:fmt, $c, (Get-Nivel), $mono) })
+        } else {
+            $pcm = [OlgaTom]::Gerar($script:fmt, $c, (Get-Nivel))
+        }
+        # duracao de uma volta do buffer (o ciclo com voz espera uma fala inteira)
+        $script:dur = $pcm.Length / [double]($script:fmt.Taxa * $script:fmt.Canais * 2)
+        $r = [OlgaTom]::Tocar($script:fmt, $pcm)
+    } catch { $r = -1 }
     if ($r -ne 0) {
         $tray.ShowBalloonTip(3000, 'TomTeste', "Nao consegui tocar nesta saida (codigo $r).", 'Warning')
         Stop-Tom; return
@@ -297,6 +383,13 @@ function Step-Canal {
     $script:ciclo = $false
     $prox = $script:canal + 1
     if ($prox -ge $f.Canais) { Stop-Tom } else { Start-Tom $prox }
+}
+
+# troca o sinal; se estiver tocando, recomeca no mesmo canal (e mantem o ciclo)
+function Set-Sinal([string]$v) {
+    Set-Reg 'Sinal' $v
+    if ($script:canal -ge 0) { $c = $script:canal; $ci = $script:ciclo; Start-Tom $c; $script:ciclo = $ci; $script:cicloT = Get-Date }
+    Update-Icone
 }
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -320,6 +413,12 @@ $menu.add_Opening({
     $m20.add_Click({ Set-Reg 'Nivel' -20; if ($script:canal -ge 0) { $c = $script:canal; $ci = $script:ciclo; Start-Tom $c; $script:ciclo = $ci } })
     $m30 = $menu.Items.Add('Nivel -30 dBFS'); $m30.Checked = (Get-Nivel) -eq -30
     $m30.add_Click({ Set-Reg 'Nivel' -30; if ($script:canal -ge 0) { $c = $script:canal; $ci = $script:ciclo; Start-Tom $c; $script:ciclo = $ci } })
+    [void]$menu.Items.Add('-')
+    $mr = $menu.Items.Add('Sinal: pink noise'); $mr.Checked = (Get-Sinal) -ne 'voz'
+    $mr.add_Click({ Set-Sinal 'ruido' })
+    $mv = $menu.Items.Add('Sinal: voz (channel ID, diz o nome do canal)'); $mv.Checked = (Get-Sinal) -eq 'voz'
+    $mv.add_Click({ Set-Sinal 'voz' })
+    [void]$menu.Items.Add('-')
     $mp = $menu.Items.Add('Parar'); $mp.Enabled = $script:canal -ge 0
     $mp.add_Click({ Stop-Tom })
 })
@@ -342,7 +441,8 @@ $timer.add_Tick({
         $tray.ShowBalloonTip(2500, 'TomTeste', 'Parado: a saida de audio mudou.', 'Info')
         return
     }
-    if ($script:ciclo -and ((Get-Date) - $script:cicloT).TotalSeconds -ge 3) {
+    $passo = $(if ((Get-Sinal) -eq 'voz') { [math]::Max(2.5, $script:dur) } else { 3 })
+    if ($script:ciclo -and ((Get-Date) - $script:cicloT).TotalSeconds -ge $passo) {
         $script:cicloT = Get-Date
         $prox = $script:canal + 1
         if ($prox -ge $script:fmt.Canais) { Stop-Tom } else { Start-Tom $prox; $script:ciclo = $true; Update-Icone }
