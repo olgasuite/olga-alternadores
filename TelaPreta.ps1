@@ -8,6 +8,9 @@
 # Framing no estilo dos TESTE_2K_FLAT/SCOPE: borda branca = limite da imagem, cantos coloridos, cruz,
 # 5% amarelo / 10% ciano, grade, TOPO/BASE/ESQ/DIR, formato e resolucao reais da tela e relogio ao vivo.
 # Logo: OLGA_logo.png ao lado deste script (se faltar, escreve "OLGA").
+# Saidas quando a tela preta cobre a TELA PRINCIPAL (ex.: telas duplicadas -> uma tela so; bandeja e barra
+# ficam por baixo): atalho global Ctrl+Alt+B (abre/fecha em qualquer situacao) e duplo clique na tela preta
+# (so quando ela esta na principal; clique simples nao faz nada).
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -23,6 +26,23 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 public class OlgaTela { public string Dev; public bool Principal; public Rectangle R; }
+
+// atalho global (RegisterHotKey): funciona com qualquer janela em foco
+public class OlgaAtalho : NativeWindow {
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    public event EventHandler Disparou;
+    public bool Ok;
+    public OlgaAtalho(uint mods, uint vk) {
+        CreateHandle(new CreateParams());
+        Ok = RegisterHotKey(Handle, 1, mods | 0x4000, vk);   // 0x4000 = NOREPEAT
+    }
+    public void Soltar() { try { UnregisterHotKey(Handle, 1); DestroyHandle(); } catch { } }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0312 && Disparou != null) { try { Disparou(this, EventArgs.Empty); } catch { } return; }
+        base.WndProc(ref m);
+    }
+}
 
 public class OlgaTelaForm : Form {
     public struct RECT { public int L, T, R, B; }
@@ -99,6 +119,12 @@ public class OlgaTelaForm : Form {
     }
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Escape) Fechar(); }
+    // na tela principal (telas duplicadas etc.) o operador nao tem mais bandeja nem barra: duplo clique fecha
+    protected override void OnMouseDoubleClick(MouseEventArgs e) {
+        base.OnMouseDoubleClick(e);
+        var t = Alvo();
+        if (t != null && t.Principal) Fechar();
+    }
     protected override void OnFormClosing(FormClosingEventArgs e) {
         if (!saindo && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Fechar(); return; }
         base.OnFormClosing(e);
@@ -411,7 +437,7 @@ function Update-Icone {
     $script:hIcone = $h
     $alvo = $tela.Alvo()
     $onde = $(if ($alvo) { $(if ($alvo.Principal) { 'tela principal' } else { '2a tela' }) } else { 'sem tela' })
-    $t = $(if ($tela.Visible) { 'Tela: ' + (Get-NomeConteudo $tela.Conteudo) + ' (' + $onde + ')' } else { 'Tela preta: fechada (clique: preto na ' + $onde + ')' })
+    $t = $(if ($tela.Visible) { 'Tela: ' + (Get-NomeConteudo $tela.Conteudo) + ' (' + $onde + ') Ctrl+Alt+B fecha' } else { 'Tela preta: fechada (clique ou Ctrl+Alt+B: preto na ' + $onde + ')' })
     if ($t.Length -gt 63) { $t = $t.Substring(0, 60) + '...' }
     $tray.Text = $t
 }
@@ -493,12 +519,18 @@ $timer.add_Tick({
 })
 $timer.Start()
 
+# atalho global Ctrl+Alt+B: abre (preto) / fecha
+$atalho = New-Object OlgaAtalho(3, 0x42)   # 1 = Alt, 2 = Ctrl; 0x42 = B
+$atalho.add_Disparou({ if ($tela.Visible) { Close-Tela } else { Open-Tela 'Preto' } })
+if (-not $atalho.Ok) { $tray.ShowBalloonTip(4000, 'Tela preta', 'O atalho Ctrl+Alt+B esta em uso por outro programa.', 'Warning') }
+
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
 try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'TelaPreta', 52) } catch { }
 
 [System.Windows.Forms.Application]::Run()
 
 $timer.Stop()
+$atalho.Soltar()
 $tela.Encerrar()
 $tela.Close()
 $tray.Dispose()
