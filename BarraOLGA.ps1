@@ -7,6 +7,11 @@
 # Icone da bandeja: barra ativa -> desativa; desativada -> reativa e mostra. Estados salvos no registro. Na barra, cada icone funciona como na bandeja:
 # clique esquerdo = mesmo clique; direito = mesmo menu. Os icones chegam vivos (temperatura, VU, Hz...)
 # porque cada alternador, pelo BarraCliente.ps1, manda o proprio icone para ca enquanto a barra existe.
+# Botao PAINEL (antes do "..."): abre embaixo da barra o Retorno (imagem do projetor, o maior possivel) e
+# o VU ao lado, mesma altura, os dois juntos na largura da barra. Sao as proprias janelas do Retorno e
+# do VUMeter, encaixadas (BarraCliente comando 3, retangulo em HKCU\Software\OLGA\BarraOLGA Painel_*):
+# se estavam abertas soltas, saem de onde estavam e ficam so no painel. Clique de novo (ou a barra
+# sumir/recolher/desativar) solta e elas voltam como estavam. Com o painel aberto a barra nao some sozinha.
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -39,8 +44,63 @@ public class OlgaBarraForm : Form {
     // estados: ATIVA (aberta, ou recolhida = volta ao pousar o mouse no lugar dela) e DESATIVADA
     // (some e nao volta com o mouse; o icone da bandeja reativa). Fica salvo no registro.
     public bool BordaAtiva = true;
-    Rectangle btnRecolher = Rectangle.Empty, btnDesativar = Rectangle.Empty, btnMais = Rectangle.Empty;
-    int sobreBtn = 0;   // 1 = recolher, 2 = desativar, 3 = "..." (alternadores deste PC)
+    Rectangle btnRecolher = Rectangle.Empty, btnDesativar = Rectangle.Empty, btnMais = Rectangle.Empty, btnPainel = Rectangle.Empty;
+    int sobreBtn = 0;   // 1 = recolher, 2 = desativar, 3 = "..." (alternadores deste PC), 4 = painel
+
+    // ---------- painel: Retorno + VU encaixados embaixo da barra ----------
+    public bool PainelAberto = false;
+    string chavePainel = "";
+    const int VU_MIN = 150, VU_MAX = 230;
+    public void AlternarPainel() { if (PainelAberto) FecharPainel(); else AbrirPainel(); }
+    public void AbrirPainel() {
+        if (!Visible) return;
+        PainelAberto = true; chavePainel = "";
+        AtualizarPainel();
+        Invalidate();
+    }
+    public void FecharPainel() {
+        if (!PainelAberto) return;
+        PainelAberto = false; chavePainel = "";
+        foreach (var n in new[] { "Retorno", "VUMeter" }) {
+            OlgaBarItem it;
+            if (itens.TryGetValue(n, out it)) PostMessage(it.Janela, MSG, (IntPtr)4, IntPtr.Zero);
+        }
+        ultDentro = DateTime.Now;
+        Invalidate();
+    }
+    // calcula os retangulos e manda encaixar (so quando algo muda: largura, telas, quem esta aberto)
+    void AtualizarPainel() {
+        if (!PainelAberto || !Visible) return;
+        OlgaBarItem rt, vu;
+        itens.TryGetValue("Retorno", out rt);
+        itens.TryGetValue("VUMeter", out vu);
+        // proporcao da tela do projetor (a primeira que nao e a principal), senao 16:9
+        double asp = 16.0 / 9.0;
+        foreach (var sc in Screen.AllScreens) if (!sc.Primary && sc.Bounds.Height > 0) { asp = (double)sc.Bounds.Width / sc.Bounds.Height; break; }
+        int x = Left, y = Top + Height, w = Width;
+        int maxH = Math.Max(120, (Screen.PrimaryScreen.WorkingArea.Bottom - y) * 2 / 3);
+        Rectangle rV = Rectangle.Empty, rR = Rectangle.Empty;
+        if (rt != null) {
+            int vuW = vu != null ? Math.Max(VU_MIN, Math.Min(VU_MAX, w / 4)) : 0;
+            int vidW = w - vuW;
+            int h = Math.Min(maxH, (int)Math.Round(vidW / asp));
+            rR = new Rectangle(x, y, vidW, h);
+            if (vu != null) rV = new Rectangle(x + vidW, y, vuW, h);
+        } else if (vu != null) {
+            rV = new Rectangle(x, y, w, 200);
+        }
+        string chave = rR + "|" + rV + "|" + (rt != null ? rt.Janela.ToString() : "-") + "|" + (vu != null ? vu.Janela.ToString() : "-");
+        if (chave == chavePainel) return;
+        chavePainel = chave;
+        try {
+            var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(REG);
+            if (rt != null) k.SetValue("Painel_Retorno", rR.X + "," + rR.Y + "," + rR.Width + "," + rR.Height);
+            if (vu != null) k.SetValue("Painel_VUMeter", rV.X + "," + rV.Y + "," + rV.Width + "," + rV.Height);
+            k.Close();
+        } catch { }
+        if (rt != null) { try { AllowSetForegroundWindow(rt.Pid); } catch { } PostMessage(rt.Janela, MSG, (IntPtr)3, IntPtr.Zero); }
+        if (vu != null) PostMessage(vu.Janela, MSG, (IntPtr)3, IntPtr.Zero);
+    }
     // botao "...": o menu e montado no PowerShell (le o estado pelo instalar.ps1 -Estado)
     public event EventHandler PedirMenuConfig;
     public Point PontoMenuConfig;
@@ -145,8 +205,9 @@ public class OlgaBarraForm : Form {
             if (!IsWindow(it.Janela) || (DateTime.Now - it.Visto).TotalSeconds > 10) { if (it.Imagem != null) it.Imagem.Dispose(); itens.Remove(k); }
         }
         ordem = itens.Values.OrderBy(x => x.Ordem).ThenBy(x => x.Nome).ToList();
-        int w = Math.Max(220, MARGEM * 2 + ordem.Count * CEL + BTN * 3 + 6);
+        int w = Math.Max(220, MARGEM * 2 + ordem.Count * CEL + BTN * 4 + 6);
         if (Width != w) { Width = w; Posicionar(false); }
+        AtualizarPainel();
     }
 
     // ---------- mostrar / esconder ----------
@@ -172,7 +233,7 @@ public class OlgaBarraForm : Form {
     // depois de esconder, o mouse precisa sair do lugar da barra antes de ela poder voltar
     // (senao recolher com o mouse em cima faria ela descer de novo na hora)
     bool precisaSair = false;
-    public void Esconder() { if (Visible) { passo = -1; precisaSair = true; } }
+    public void Esconder() { FecharPainel(); if (Visible) { passo = -1; precisaSair = true; } }
     public void Alternar() { if (Mostrando) Esconder(); else Mostrar(); }
 
     // escondida: mouse parado 0,4 s na borda de cima do monitor principal, na faixa da barra, faz ela descer
@@ -210,7 +271,7 @@ public class OlgaBarraForm : Form {
             return;
         }
         var r = Bounds; r.Inflate(6, 6);
-        if (r.Contains(Cursor.Position) || Fixa || menuBarra.Visible || MenuConfigAberto) ultDentro = DateTime.Now;
+        if (r.Contains(Cursor.Position) || Fixa || PainelAberto || menuBarra.Visible || MenuConfigAberto) ultDentro = DateTime.Now;
         else if ((DateTime.Now - ultDentro).TotalSeconds > ESPERA) Esconder();
         if (++cont % 25 == 0) { Reordenar(); Invalidate(); }   // a cada ~0,5 s
     }
@@ -235,7 +296,16 @@ public class OlgaBarraForm : Form {
         btnDesativar = new Rectangle(Width - BTN - 4, 7, BTN - 4, ALT - 15);
         btnRecolher = new Rectangle(btnDesativar.X - BTN, 7, BTN - 4, ALT - 15);
         btnMais = new Rectangle(btnRecolher.X - BTN, 7, BTN - 4, ALT - 15);
-        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnMais.X - 4, 8, btnMais.X - 4, ALT - 9);
+        btnPainel = new Rectangle(btnMais.X - BTN, 7, BTN - 4, ALT - 15);
+        using (var sep = new Pen(Color.FromArgb(60, 60, 60))) g.DrawLine(sep, btnPainel.X - 4, 8, btnPainel.X - 4, ALT - 9);
+        // painel: telinha + duas barrinhas de VU; laranja quando aberto
+        if (sobreBtn == 4 || PainelAberto) using (var b = new SolidBrush(PainelAberto ? Color.FromArgb(90, 60, 20) : Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnPainel);
+        {
+            var cor = PainelAberto ? Color.FromArgb(255, 150, 30) : sobreBtn == 4 ? Color.White : Color.FromArgb(170, 170, 170);
+            int cx = btnPainel.X + btnPainel.Width / 2, cy = btnPainel.Y + btnPainel.Height / 2;
+            using (var p = new Pen(cor, 1.6f)) g.DrawRectangle(p, cx - 9, cy - 5, 12, 9);
+            using (var b = new SolidBrush(cor)) { g.FillRectangle(b, cx + 5, cy - 2, 2, 6); g.FillRectangle(b, cx + 8, cy - 5, 2, 9); }
+        }
         if (sobreBtn == 3 || MenuConfigAberto) using (var b = new SolidBrush(Color.FromArgb(50, 70, 90))) g.FillRectangle(b, btnMais);
         using (var b = new SolidBrush(sobreBtn == 3 || MenuConfigAberto ? Color.White : Color.FromArgb(170, 170, 170))) {
             int cx = btnMais.X + btnMais.Width / 2, cy = btnMais.Y + btnMais.Height / 2;
@@ -274,10 +344,11 @@ public class OlgaBarraForm : Form {
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
         int c = Celula(e.Location);
-        int nb = btnRecolher.Contains(e.Location) ? 1 : btnDesativar.Contains(e.Location) ? 2 : btnMais.Contains(e.Location) ? 3 : 0;
+        int nb = btnRecolher.Contains(e.Location) ? 1 : btnDesativar.Contains(e.Location) ? 2 : btnMais.Contains(e.Location) ? 3 : btnPainel.Contains(e.Location) ? 4 : 0;
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
-            dica.SetToolTip(this, nb == 3 ? "Alternadores deste PC: instalar, desinstalar, icones sempre visiveis"
+            dica.SetToolTip(this, nb == 4 ? (PainelAberto ? "Fechar o painel (Retorno e VU voltam como estavam)" : "Painel: retorno do projetor + VU embaixo da barra")
+                : nb == 3 ? "Alternadores deste PC: instalar, desinstalar, icones sempre visiveis"
                 : nb == 1 ? "Recolher (pousar o mouse aqui em cima traz de volta)"
                 : nb == 2 ? "Desativar a barra (nao volta com o mouse; o icone da Barra OLGA na bandeja reativa)"
                 : c >= 0 ? ordem[c].Dica : "");
@@ -290,12 +361,13 @@ public class OlgaBarraForm : Form {
         base.OnMouseUp(e);
         int c = Celula(e.Location);
         // direito fora dos icones (parte vazia ou botoes): menu da barra (fixar, recolher, desativar)
-        if (e.Button == MouseButtons.Right && c < 0) { menuBarra.Show(this, e.Location); return; }
+        if (e.Button == MouseButtons.Right && c < 0) { menuBarra.Show(this, e.Location, ToolStripDropDownDirection.BelowRight); return; }
         if (btnMais.Contains(e.Location)) {
             PontoMenuConfig = PointToScreen(new Point(btnMais.Left, btnMais.Bottom + 4));
             if (PedirMenuConfig != null) PedirMenuConfig(this, EventArgs.Empty);
             return;
         }
+        if (btnPainel.Contains(e.Location)) { if (e.Button == MouseButtons.Left) AlternarPainel(); return; }
         if (btnRecolher.Contains(e.Location)) { Recolher(); return; }
         if (btnDesativar.Contains(e.Location)) { Desativar(); return; }
         if (c < 0) { if (!Fixa) Esconder(); return; }   // clique numa parte vazia: a barra sobe (se nao estiver fixa)
@@ -438,7 +510,8 @@ $barra.add_PedirMenuConfig({
     $barra.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     Fill-MenuAlternadores $menuCfg.Items
     $barra.Cursor = [System.Windows.Forms.Cursors]::Default
-    $menuCfg.Show($barra.PontoMenuConfig)
+    # sempre para baixo: com a tela do projetor acima da principal, para cima vazaria nela
+    $menuCfg.Show($barra.PontoMenuConfig, [System.Windows.Forms.ToolStripDropDownDirection]::BelowRight)
 })
 
 # clique direito no icone da bandeja: o mesmo menu como submenu

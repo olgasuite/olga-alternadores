@@ -263,6 +263,8 @@ $tray.ContextMenuStrip = $menu
 $tray.add_MouseClick({
     param($s, $e)
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+        # clique vindo da Barra OLGA: menu para baixo (senao subia para a tela de cima)
+        if (('OlgaBarCliente' -as [type]) -and [OlgaBarCliente]::VindoDaBarra) { [OlgaBarCliente]::MenuAbaixo($tray); return }
         $m = $tray.GetType().GetMethod('ShowContextMenu', [Reflection.BindingFlags]'NonPublic,Instance'); $m.Invoke($tray, $null)
     }
 })

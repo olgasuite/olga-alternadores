@@ -4,6 +4,8 @@
 # Janela: uma barra por canal (L R C LFE Ls Rs...), escala em dBFS, pico segurado, aviso de CLIP
 # e nome do canal em vermelho quando ele fica mudo enquanto os outros tocam (falso 5.1 etc.).
 # Arrastar pela janela move; puxar as bordas redimensiona. Posicao e tamanho ficam salvos.
+# Painel da Barra OLGA: "encaixar" (BarraCliente, comando 3) leva a janela para baixo da barra, ao lado do
+# Retorno (retangulo em HKCU\Software\OLGA\BarraOLGA, Painel_VUMeter); "soltar" (4) devolve como estava.
 # Le o medidor de pico do proprio Windows (IAudioMeterInformation, o mesmo do painel de som):
 # nao captura o audio. Segue a saida padrao (troca junto com o AlternarAudio).
 # Arquivo em ASCII puro.
@@ -93,6 +95,38 @@ public class OlgaVuForm : Form {
     IntPtr hIcone = IntPtr.Zero;
     string chaveIcone = null;
     bool saindo = false;
+    // painel da Barra OLGA
+    bool encaixado, visivelAntes, topoAntes;
+    Rectangle soltoBounds;
+
+    // 3 = encaixar embaixo da barra (retangulo no registro), 4 = soltar (volta como estava)
+    public void Painel(int cmd) {
+        if (cmd == 3) {
+            Rectangle r;
+            try {
+                RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\OLGA\BarraOLGA");
+                string v = k == null ? null : k.GetValue("Painel_VUMeter") as string;
+                if (k != null) k.Close();
+                string[] p = v.Split(',');
+                r = new Rectangle(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
+            } catch { return; }
+            if (!encaixado) { visivelAntes = Visible; soltoBounds = Bounds; topoAntes = TopMost; encaixado = true; }
+            MinimumSize = new Size(16, 16);
+            Bounds = r;
+            TopMost = true;
+            if (!Visible) Show();
+            TopMost = false; TopMost = true;
+        } else if (cmd == 4) {
+            if (!encaixado) return;
+            encaixado = false;
+            if (!visivelAntes) Hide();
+            MinimumSize = new Size(100, 140);
+            Bounds = soltoBounds;
+            TopMost = topoAntes;
+        }
+        btnRecolher = Rectangle.Empty;
+        Invalidate();
+    }
 
     Color cVerde = Color.FromArgb(40, 200, 80), cAmarelo = Color.FromArgb(240, 190, 30), cVermelho = Color.FromArgb(235, 45, 45);
     Color cVerdeOff = Color.FromArgb(22, 48, 28), cAmareloOff = Color.FromArgb(52, 45, 18), cVermelhoOff = Color.FromArgb(55, 22, 22);
@@ -151,6 +185,7 @@ public class OlgaVuForm : Form {
     }
 
     public void Salvar() {
+        if (encaixado) return;   // no painel: fica gravado o estado de solto
         try {
             RegistryKey k = Registry.CurrentUser.CreateSubKey(REG);
             k.SetValue("X", Left.ToString()); k.SetValue("Y", Top.ToString());
@@ -171,6 +206,7 @@ public class OlgaVuForm : Form {
     }
 
     public void Alternar() {
+        if (encaixado) return;   // preso na Barra OLGA: so o botao do painel na barra fecha
         if (Visible) Hide(); else { Show(); if (TopMost) { TopMost = false; TopMost = true; } }
         Salvar();
     }
@@ -186,6 +222,7 @@ public class OlgaVuForm : Form {
     public int Canais { get { return nCh; } }
 
     public void Encerrar() {
+        if (encaixado) Painel(4);
         saindo = true;
         tmr.Stop();
         Salvar();
@@ -205,6 +242,7 @@ public class OlgaVuForm : Form {
     }
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
+        if (encaixado) return;
         if (e.Button == MouseButtons.Left && btnRecolher.Contains(e.Location)) { Alternar(); return; }
         if (e.Button == MouseButtons.Left) {
             ReleaseCapture();
@@ -215,7 +253,7 @@ public class OlgaVuForm : Form {
 
     protected override void WndProc(ref Message m) {
         base.WndProc(ref m);
-        if (m.Msg == 0x84 && (int)m.Result == 1) { // WM_NCHITTEST em area cliente: bordas viram alca
+        if (m.Msg == 0x84 && (int)m.Result == 1 && !encaixado) { // WM_NCHITTEST em area cliente: bordas viram alca
             long lp = m.LParam.ToInt64();
             Point p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
             if (btnRecolher.Contains(p)) return;   // o botao de recolher fica no canto: nao vira alca de redimensionar
@@ -358,10 +396,13 @@ public class OlgaVuForm : Form {
         string tit = devId == null ? "sem saida de audio" : devNome;
         TextFormatFlags ff = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter;
         // botao de recolher (esconde a janela, igual ao clique no icone da bandeja)
-        btnRecolher = new Rectangle(W - 22, 3, 18, 15);
-        using (SolidBrush b = new SolidBrush(Color.FromArgb(45, 45, 45))) g.FillRectangle(b, btnRecolher);
-        using (Pen p = new Pen(Color.FromArgb(200, 200, 200), 2)) g.DrawLine(p, btnRecolher.X + 5, btnRecolher.Y + 10, btnRecolher.Right - 5, btnRecolher.Y + 10);
-        int wTit = W - 30;
+        // (encaixado na Barra OLGA nao tem: fecha pelo botao do painel na barra)
+        btnRecolher = encaixado ? Rectangle.Empty : new Rectangle(W - 22, 3, 18, 15);
+        if (!encaixado) {
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(45, 45, 45))) g.FillRectangle(b, btnRecolher);
+            using (Pen p = new Pen(Color.FromArgb(200, 200, 200), 2)) g.DrawLine(p, btnRecolher.X + 5, btnRecolher.Y + 10, btnRecolher.Right - 5, btnRecolher.Y + 10);
+        }
+        int wTit = encaixado ? W - 10 : W - 30;
         if (mudo) {
             TextRenderer.DrawText(g, "MUDO", Font, new Rectangle(W - 66, 3, 40, 15), cVermelho, ff | TextFormatFlags.Right);
             TextRenderer.DrawText(g, tit, Font, new Rectangle(6, 3, wTit - 44, 15), Color.FromArgb(150, 150, 150), ff);
@@ -515,7 +556,11 @@ $tray.Visible = $true
 if ($vu.EstavaVisivel()) { $vu.Alternar() }
 
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
-try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'VUMeter', 30) } catch { }
+try {
+    . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'VUMeter', 30)
+    # painel da barra: encaixar (3) / soltar (4)
+    [OlgaBarCliente]::AoComando = [Action[int]]{ param($c) $vu.Painel($c) }
+} catch { }
 
 [System.Windows.Forms.Application]::Run()
 

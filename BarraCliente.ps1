@@ -4,6 +4,7 @@
 # Enquanto a Barra OLGA estiver aberta, o icone e a dica (tooltip) sao enviados a ela (WM_COPYDATA);
 # cliques na barra chegam de volta e sao executados como se fossem na bandeja (clique esquerdo = mesmo
 # evento MouseClick; direito = o mesmo menu). Sem a barra aberta, nao faz nada alem de procura-la.
+# Painel da barra: comandos 3 (encaixar) e 4 (soltar) vao para [OlgaBarCliente]::AoComando (Retorno e VUMeter).
 # Arquivo em ASCII puro.
 
 if (-not ('OlgaBarCliente' -as [type])) {
@@ -24,6 +25,9 @@ public static class OlgaBarCliente {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr w, ref COPYDATASTRUCT l, int f, int t, out IntPtr r);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string s);
     [DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, int msg, int acao, IntPtr x);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
 
     public const string TITULO_VISIVEL = "OLGA_Barra", TITULO_OCULTA = "OLGA_Barra_oculta";
     static int MSG = 0;
@@ -35,6 +39,32 @@ public static class OlgaBarCliente {
     static IntPtr ultIcone = IntPtr.Zero, ultBarra = IntPtr.Zero;
     static string ultDica = null;
     static DateTime ultEnvio = DateTime.MinValue;
+    // painel da barra (Retorno e VU presos embaixo da barra): o alternador trata os comandos 3/4 aqui
+    public static Action<int> AoComando;
+    public static bool Encaixado = false;
+    // true so enquanto um clique esquerdo vindo da barra esta sendo tratado
+    public static bool VindoDaBarra = false;
+
+    // Menu de um icone aberto pela barra: PARA BAIXO, a partir da base da barra. O jeito da bandeja
+    // (ShowContextMenu) abre para cima do cursor e, com a barra no topo, o menu caia na tela de cima
+    // (projetor acima da principal). Sem caber embaixo, o WinForms ajusta dentro da mesma tela.
+    public static void MenuAbaixo(NotifyIcon n) {
+        var cms = n == null ? null : n.ContextMenuStrip;
+        if (cms == null) {
+            var mi = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.NonPublic | BindingFlags.Instance);
+            if (n != null) mi.Invoke(n, null);
+            return;
+        }
+        var p = Cursor.Position;
+        int y = p.Y;
+        IntPtr b = FindWindow(null, TITULO_VISIVEL);
+        RECT r;
+        if (b != IntPtr.Zero && GetWindowRect(b, out r) && p.X >= r.L - 4 && p.X <= r.R + 4) y = Math.Max(y, r.B);
+        // como a bandeja: o processo vira o da frente, assim clicar fora fecha o menu
+        if (jan != null) SetForegroundWindow(jan.Handle);
+        cms.Show(new Point(p.X, y), ToolStripDropDownDirection.BelowRight);
+    }
+    static int semBarra = 0;
 
     class Janela : NativeWindow {
         protected override void WndProc(ref Message m) {
@@ -44,10 +74,16 @@ public static class OlgaBarCliente {
                     if (b == 1) {
                         var mi = typeof(NotifyIcon).GetMethod("OnMouseClick", BindingFlags.NonPublic | BindingFlags.Instance);
                         var p = Cursor.Position;
-                        mi.Invoke(ni, new object[] { new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0) });
+                        // durante o clique vindo da barra, quem abre menu no clique esquerdo usa MenuAbaixo
+                        VindoDaBarra = true;
+                        try { mi.Invoke(ni, new object[] { new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0) }); }
+                        finally { VindoDaBarra = false; }
                     } else if (b == 2) {
-                        var mi = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.NonPublic | BindingFlags.Instance);
-                        mi.Invoke(ni, null);
+                        MenuAbaixo(ni);
+                    } else if ((b == 3 || b == 4) && AoComando != null) {
+                        // painel da barra: 3 = encaixar (retangulo em HKCU\Software\OLGA\BarraOLGA, Painel_<Nome>), 4 = soltar
+                        Encaixado = b == 3; semBarra = 0;
+                        AoComando(b);
                     }
                 } catch { }
                 m.Result = IntPtr.Zero;
@@ -95,6 +131,11 @@ public static class OlgaBarCliente {
     static void Tick(object s, EventArgs e) {
         IntPtr b = FindWindow(null, TITULO_VISIVEL);
         bool visivel = b != IntPtr.Zero;
+        // encaixado e a barra sumiu (fechou, travou): solta sozinho depois de ~1 s
+        if (Encaixado) {
+            if (visivel) semBarra = 0;
+            else if (++semBarra >= 5) { Encaixado = false; semBarra = 0; try { if (AoComando != null) AoComando(4); } catch { } }
+        }
         if (!visivel) b = FindWindow(null, TITULO_OCULTA);
         if (b == IntPtr.Zero) { ultBarra = IntPtr.Zero; return; }
         if (ni == null || ni.Icon == null || !ni.Visible) return;

@@ -8,6 +8,9 @@
 # mouse por cima) recolhe. Menu: sempre no topo, informacoes, guias Flat 1.85 / Scope 2.39, 10/24/30 qps.
 # Segue a primeira tela que nao e a principal; em Duplicar avisa "sem segunda tela".
 # Configuracoes em HKCU\Software\OLGA\Retorno.
+# Painel da Barra OLGA: a barra manda "encaixar" (BarraCliente, comando 3) e a janela vai para baixo da barra,
+# no retangulo gravado em HKCU\Software\OLGA\BarraOLGA (Painel_Retorno), sem mover/redimensionar; o
+# clique no icone fica sem efeito. "Soltar" (4) devolve posicao, tamanho e aberta/recolhida de antes.
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -282,6 +285,9 @@ public class RtJanela : Form {
     string chaveIcone = "";
     Rectangle btnMin = Rectangle.Empty;
     bool estavaVisivel;
+    // painel da Barra OLGA
+    bool encaixado, visivelAntes, topoAntes;
+    Rectangle soltoBounds;
 
     public RtJanela() {
         Text = "Retorno (OLGA)";
@@ -365,7 +371,39 @@ public class RtJanela : Form {
 
     public bool EstavaVisivel() { return estavaVisivel; }
 
+    // 3 = encaixar embaixo da barra (retangulo no registro), 4 = soltar (volta como estava)
+    public void Painel(int cmd) {
+        if (cmd == 3) {
+            Rectangle r;
+            try {
+                RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\OLGA\BarraOLGA");
+                string v = k == null ? null : k.GetValue("Painel_Retorno") as string;
+                if (k != null) k.Close();
+                string[] p = v.Split(',');
+                r = new Rectangle(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
+            } catch { return; }
+            if (!encaixado) { visivelAntes = Visible; soltoBounds = Bounds; topoAntes = TopMost; encaixado = true; }
+            MinimumSize = new Size(16, 16);
+            Bounds = r;
+            TopMost = true;
+            cap.Pausado = false;
+            if (!Visible) Show();
+            TopMost = false; TopMost = true;
+        } else if (cmd == 4) {
+            if (!encaixado) return;
+            encaixado = false;
+            if (!visivelAntes) { Hide(); cap.Pausado = true; }
+            MinimumSize = new Size(160, 90);
+            Bounds = soltoBounds;
+            TopMost = topoAntes;
+        }
+        btnMin = Rectangle.Empty;
+        AtualizarIcone();
+        Invalidate();
+    }
+
     public void Alternar() {
+        if (encaixado) return;   // preso na Barra OLGA: so o botao do painel na barra fecha
         if (Visible) { Hide(); cap.Pausado = true; }
         else { cap.Pausado = false; Show(); Activate(); }
         Salvar();
@@ -472,9 +510,9 @@ public class RtJanela : Form {
                 TextRenderer.DrawText(g, t, f, new Point(fundo.X + 3, fundo.Y + 1), LARANJA);
             }
         }
-        // botao minimizar (recolhe para o icone da bandeja / Barra OLGA)
-        btnMin = new Rectangle(area.Width - 30, 4, 26, 20);
-        if (mouseDentro) {
+        // botao minimizar (recolhe para o icone da bandeja / Barra OLGA); encaixado na barra nao tem
+        btnMin = encaixado ? Rectangle.Empty : new Rectangle(area.Width - 30, 4, 26, 20);
+        if (mouseDentro && !encaixado) {
             bool sobre = btnMin.Contains(PointToClient(Cursor.Position));
             using (SolidBrush b = new SolidBrush(sobre ? Color.FromArgb(220, 255, 140, 0) : Color.FromArgb(170, 0, 0, 0))) g.FillRectangle(b, btnMin);
             using (Pen p = new Pen(sobre ? Color.Black : LARANJA, 2))
@@ -510,6 +548,10 @@ public class RtJanela : Form {
     void Salvar() {
         try {
             RegistryKey k = Registry.CurrentUser.CreateSubKey(CHAVE);
+            if (encaixado) {   // no painel: posicao, tamanho, topo e aberta ficam como estavam soltos
+                k.SetValue("Info", info ? 1 : 0); k.SetValue("Fps", cap.Fps); k.SetValue("Guias", guias);
+                k.Close(); return;
+            }
             k.SetValue("X", Left); k.SetValue("Y", Top); k.SetValue("W", Width); k.SetValue("H", Height);
             k.SetValue("Topo", TopMost ? 1 : 0); k.SetValue("Info", info ? 1 : 0); k.SetValue("Fps", cap.Fps);
             k.SetValue("Guias", guias);
@@ -520,6 +562,7 @@ public class RtJanela : Form {
 
     protected override void OnFormClosing(FormClosingEventArgs e) {
         if (!saindo && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Alternar(); return; }
+        if (encaixado) Painel(4);   // grava o estado de solto, nao o do painel
         saindo = true;
         Salvar();
         cap.Parar = true;
@@ -536,7 +579,7 @@ public class RtJanela : Form {
 
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
+        if (e.Button != MouseButtons.Left || encaixado) return;
         if (btnMin.Contains(e.Location)) { Alternar(); return; }
         ReleaseCapture();
         SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
@@ -567,7 +610,7 @@ public class RtJanela : Form {
             return;
         }
         base.WndProc(ref m);
-        if (m.Msg == 0x84 && (int)m.Result == 1) { // bordas viram alca de redimensionar
+        if (m.Msg == 0x84 && (int)m.Result == 1 && !encaixado) { // bordas viram alca de redimensionar
             long lp = m.LParam.ToInt64();
             Point p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
             if (btnMin.Contains(p)) return;
@@ -596,7 +639,11 @@ $rt = New-Object RtJanela
 if ($rt.EstavaVisivel()) { $rt.Alternar() }
 
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
-try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($rt.Tray, 'Retorno', 54) } catch { }
+try {
+    . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($rt.Tray, 'Retorno', 54)
+    # painel da barra: encaixar (3) / soltar (4)
+    [OlgaBarCliente]::AoComando = [Action[int]]{ param($c) $rt.Painel($c) }
+} catch { }
 
 [System.Windows.Forms.Application]::Run()
 
