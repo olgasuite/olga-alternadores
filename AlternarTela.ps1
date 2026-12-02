@@ -1,6 +1,8 @@
 # AlternarTela.ps1 - icone na bandeja (ao lado do relogio) para alternar a 2a tela
 # Clique esquerdo: alterna Duplicar <-> Estender. Clique direito: menu.
 # Usa SetDisplayConfig direto (o DisplaySwitch.exe mudou de parametros no Win11 24H2).
+# Atalho global Ctrl+Alt+B: volta para ESTENDER (saida de emergencia quando, duplicado, a tela preta ou outra
+# janela cobre a tela principal com bandeja e barra).
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -15,6 +17,28 @@ public static class AltTela {
     public static int Estender() { return SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_APPLY | SDC_TOPOLOGY_EXTEND); }
     // SM_CMONITORS: em modo duplicado o Windows enxerga 1 monitor so
     public static bool Estendida() { return GetSystemMetrics(80) >= 2; }
+}
+'@
+
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+// atalho global (RegisterHotKey): funciona com qualquer janela em foco
+public class OlgaAtalhoTela : NativeWindow {
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    public event EventHandler Disparou;
+    public bool Ok;
+    public OlgaAtalhoTela(uint mods, uint vk) {
+        CreateHandle(new CreateParams());
+        Ok = RegisterHotKey(Handle, 1, mods | 0x4000, vk);   // 0x4000 = NOREPEAT
+    }
+    public void Soltar() { try { UnregisterHotKey(Handle, 1); DestroyHandle(); } catch { } }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0312 && Disparou != null) { try { Disparou(this, EventArgs.Empty); } catch { } return; }
+        base.WndProc(ref m);
+    }
 }
 '@
 
@@ -59,7 +83,7 @@ function Update-Icone {
     if ($script:hIcone -ne [IntPtr]::Zero) { [void][AltTela]::DestroyIcon($script:hIcone) }
     $script:hIcone = $h
     if ($est) { $tray.Text = 'Tela: ESTENDIDA (clique para duplicar)' }
-    else { $tray.Text = 'Tela: DUPLICADA (clique para estender)' }
+    else { $tray.Text = 'Tela: DUPLICADA (clique ou Ctrl+Alt+B: estender)' }
     $miDup.Checked = -not $est
     $miEst.Checked = $est
 }
@@ -76,7 +100,7 @@ function Set-Modo([bool]$estender) {
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miDup = $menu.Items.Add('Duplicar')
-$miEst = $menu.Items.Add('Estender')
+$miEst = $menu.Items.Add('Estender (Ctrl+Alt+B)')
 [void]$menu.Items.Add('-')
 $miCfg = $menu.Items.Add('Configuracoes de video do Windows...')
 $miDup.add_Click({ Set-Modo $false })
@@ -97,12 +121,18 @@ $timer.Interval = 2000
 $timer.add_Tick({ Update-Icone })
 $timer.Start()
 
+# Ctrl+Alt+B: volta para Estender (se ja estiver estendida, nao faz nada)
+$atalho = New-Object OlgaAtalhoTela(3, 0x42)   # 1 = Alt, 2 = Ctrl; 0x42 = B
+$atalho.add_Disparou({ if (-not [AltTela]::Estendida()) { Set-Modo $true } })
+if (-not $atalho.Ok) { $tray.ShowBalloonTip(4000, 'Alternar tela', 'O atalho Ctrl+Alt+B esta em uso por outro programa.', 'Warning') }
+
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
 try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'AlternarTela', 10) } catch { }
 
 [System.Windows.Forms.Application]::Run()
 
 $timer.Stop()
+$atalho.Soltar()
 $tray.Dispose()
 if ($script:hIcone -ne [IntPtr]::Zero) { [void][AltTela]::DestroyIcon($script:hIcone) }
 $mutex.ReleaseMutex()
