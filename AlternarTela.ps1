@@ -1,8 +1,8 @@
 # AlternarTela.ps1 - icone na bandeja (ao lado do relogio) para alternar a 2a tela
 # Clique esquerdo: alterna Duplicar <-> Estender. Clique direito: menu.
 # Usa SetDisplayConfig direto (o DisplaySwitch.exe mudou de parametros no Win11 24H2).
-# Atalho global Ctrl+Alt+B: volta para ESTENDER (saida de emergencia quando, duplicado, a tela preta ou outra
-# janela cobre a tela principal com bandeja e barra).
+# Atalho global Ctrl+Alt+B: o mesmo que o clique (alterna Duplicar <-> Estender), com qualquer janela em foco;
+# serve tambem de saida quando, duplicado, a tela preta ou outra janela cobre a tela principal.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -82,7 +82,7 @@ function Update-Icone {
     $tray.Icon = [System.Drawing.Icon]::FromHandle($h)
     if ($script:hIcone -ne [IntPtr]::Zero) { [void][AltTela]::DestroyIcon($script:hIcone) }
     $script:hIcone = $h
-    if ($est) { $tray.Text = 'Tela: ESTENDIDA (clique para duplicar)' }
+    if ($est) { $tray.Text = 'Tela: ESTENDIDA (clique ou Ctrl+Alt+B: duplicar)' }
     else { $tray.Text = 'Tela: DUPLICADA (clique ou Ctrl+Alt+B: estender)' }
     $miDup.Checked = -not $est
     $miEst.Checked = $est
@@ -100,7 +100,9 @@ function Set-Modo([bool]$estender) {
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miDup = $menu.Items.Add('Duplicar')
-$miEst = $menu.Items.Add('Estender (Ctrl+Alt+B)')
+$miEst = $menu.Items.Add('Estender')
+[void]$menu.Items.Add('-')
+$miAt = $menu.Items.Add('Ctrl+Alt+B alterna as duas'); $miAt.Enabled = $false
 [void]$menu.Items.Add('-')
 $miCfg = $menu.Items.Add('Configuracoes de video do Windows...')
 $miDup.add_Click({ Set-Modo $false })
@@ -121,9 +123,9 @@ $timer.Interval = 2000
 $timer.add_Tick({ Update-Icone })
 $timer.Start()
 
-# Ctrl+Alt+B: volta para Estender (se ja estiver estendida, nao faz nada)
+# Ctrl+Alt+B: alterna Duplicar <-> Estender (igual ao clique no icone)
 $atalho = New-Object OlgaAtalhoTela(3, 0x42)   # 1 = Alt, 2 = Ctrl; 0x42 = B
-$atalho.add_Disparou({ if (-not [AltTela]::Estendida()) { Set-Modo $true } })
+$atalho.add_Disparou({ Set-Modo (-not [AltTela]::Estendida()) })
 if (-not $atalho.Ok) { $tray.ShowBalloonTip(4000, 'Alternar tela', 'O atalho Ctrl+Alt+B esta em uso por outro programa.', 'Warning') }
 
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
