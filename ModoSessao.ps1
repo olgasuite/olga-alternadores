@@ -10,6 +10,7 @@
 # Menu: "Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia" (liga quando um player entra em
 # tela cheia; se ligou sozinho, desliga quando o player fecha ou fica 5 min sem tela cheia; desligado a mao com o
 # player em tela cheia, so religa depois que ele sair da tela cheia e entrar de novo) e pausar/retomar o Windows Update (UAC).
+# Clique remoto do Retorno (Ctrl+clique): enquanto existir o mutex Local\OLGA_CliqueRemoto, a trava nao e reaplicada.
 # Trava do mouse (era o TravaMouse): com o modo ligado, o ponteiro fica preso na tela escolhida (padrao: a
 # principal), reaplicando a cada 150 ms se o Windows soltar; Ctrl+Alt+Del solta em emergencia. Submenu
 # "Trava do mouse": travar junto com o modo sessao (padrao), travar agora sem o modo, tela e "esconder o
@@ -773,6 +774,9 @@ $timer.Start()
 $timerTrava = New-Object System.Windows.Forms.Timer
 $timerTrava.Interval = 150
 $timerTrava.add_Tick({
+    # clique remoto do Retorno (Ctrl+clique) em andamento: o ponteiro foi ao projetor por um instante, nao prender
+    $mxr = $null
+    if ([System.Threading.Mutex]::TryOpenExisting('Local\OLGA_CliqueRemoto', [ref]$mxr)) { $mxr.Dispose(); return }
     # janela que escapou do evento (ex.: o navegador se reposiciona depois de aparecer)
     if ([OlgaSessaoJanelas]::Ativo) { [OlgaSessaoJanelas]::Varrer() }
     $ativa = Test-TravaAtiva

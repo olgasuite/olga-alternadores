@@ -8,6 +8,10 @@
 # mouse por cima) recolhe. Menu: sempre no topo, informacoes, guias Flat 1.85 / Scope 2.39, 10/24/30 qps.
 # Segue a primeira tela que nao e a principal; em Duplicar avisa "sem segunda tela".
 # Configuracoes em HKCU\Software\OLGA\Retorno.
+# CLIQUE REMOTO: Ctrl+clique (ou Ctrl+duplo clique / Ctrl+botao direito) na imagem = o mesmo clique no ponto
+# correspondente do projetor. Executa ao SOLTAR o Ctrl (o programa la nao recebe "Ctrl+clique"): solta a
+# trava do mouse, leva o ponteiro, clica e volta, tudo num SendInput so; marca laranja = esperando, verde =
+# clicado. Enquanto isso existe o mutex Local\OLGA_CliqueRemoto e o ModoSessao nao reaplica a trava.
 # Painel da Barra OLGA: a barra manda "encaixar" (BarraCliente, comando 3) e a janela vai para baixo da barra,
 # no retangulo gravado em HKCU\Software\OLGA\BarraOLGA (Painel_Retorno), sem mover/redimensionar; o
 # clique no icone fica sem efeito. "Soltar" (4) devolve posicao, tamanho e aberta/recolhida de antes.
@@ -262,6 +266,23 @@ public class RtJanela : Form {
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
+    // clique remoto
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public MOUSEINPUT mi; }   // x64: 40 bytes (MOUSEINPUT e o maior da union)
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] i, int size);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+    [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
+    [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT r);
+    [DllImport("user32.dll", EntryPoint = "ClipCursor")] static extern bool ClipCursorNulo(IntPtr r);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    delegate bool MonProc(IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MONITORINFOEX { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonProc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
 
     const string CHAVE = @"Software\OLGA\Retorno";
     RtCaptura cap = new RtCaptura();
@@ -288,6 +309,14 @@ public class RtJanela : Form {
     // painel da Barra OLGA
     bool encaixado, visivelAntes, topoAntes;
     Rectangle soltoBounds;
+    // clique remoto
+    Rectangle ultQuadro = Rectangle.Empty;
+    bool remPendente;
+    Point remAlvo, remMarca;
+    MouseButtons remBotao;
+    int remCliques;
+    DateTime remDesde, remMarcaAte = DateTime.MinValue;
+    System.Windows.Forms.Timer tmrRemoto = new System.Windows.Forms.Timer();
 
     public RtJanela() {
         Text = "Retorno (OLGA)";
@@ -318,6 +347,8 @@ public class RtJanela : Form {
         miTopo = new ToolStripMenuItem("Sempre no topo", null, delegate { TopMost = !TopMost; Salvar(); });
         miInfo = new ToolStripMenuItem("Mostrar informacoes", null, delegate { info = !info; Salvar(); Invalidate(); });
         menu.Items.Add(miMostrar);
+        var miDica = new ToolStripMenuItem("Ctrl+clique na imagem: clica no projetor"); miDica.Enabled = false;
+        menu.Items.Add(miDica);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(miTopo);
         menu.Items.Add(miInfo);
@@ -361,7 +392,16 @@ public class RtJanela : Form {
         tmrMouse.Tick += delegate {
             bool d = Visible && Bounds.Contains(Cursor.Position);
             if (d != mouseDentro) { mouseDentro = d; Invalidate(); }
+            // com Ctrl apertado sobre a imagem, mira (clique remoto)
+            if (d) {
+                Point pc = PointToClient(Cursor.Position);
+                Cursor c = (ModifierKeys & Keys.Control) != 0 && ultQuadro.Contains(pc) ? Cursors.Cross
+                    : (btnMin.Contains(pc) ? Cursors.Hand : Cursors.Default);
+                if (Cursor != c) Cursor = c;
+            }
         };
+        tmrRemoto.Interval = 30;
+        tmrRemoto.Tick += delegate { RemotoTick(); };
         tmrMouse.Start();
 
         CreateHandle();   // BeginInvoke da captura precisa do handle mesmo com a janela escondida
@@ -493,6 +533,20 @@ public class RtJanela : Form {
                 g.PixelOffsetMode = PixelOffsetMode.Default;
             }
         }
+        ultQuadro = quadro;
+        if (remPendente || DateTime.Now < remMarcaAte) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color c = remPendente ? LARANJA : Color.FromArgb(40, 210, 70);
+            using (Pen p = new Pen(Color.Black, 4)) g.DrawEllipse(p, remMarca.X - 9, remMarca.Y - 9, 18, 18);
+            using (Pen p = new Pen(c, 2)) {
+                g.DrawEllipse(p, remMarca.X - 9, remMarca.Y - 9, 18, 18);
+                g.DrawLine(p, remMarca.X - 14, remMarca.Y, remMarca.X - 5, remMarca.Y); g.DrawLine(p, remMarca.X + 5, remMarca.Y, remMarca.X + 14, remMarca.Y);
+                g.DrawLine(p, remMarca.X, remMarca.Y - 14, remMarca.X, remMarca.Y - 5); g.DrawLine(p, remMarca.X, remMarca.Y + 5, remMarca.X, remMarca.Y + 14);
+            }
+            if (remPendente && remCliques == 2)
+                using (Font f2 = new Font("Segoe UI", 7f, FontStyle.Bold)) TextRenderer.DrawText(g, "2x", f2, new Point(remMarca.X + 10, remMarca.Y - 20), c);
+            g.SmoothingMode = SmoothingMode.Default;
+        }
         if (!quadro.IsEmpty && guias != 0) {
             if ((guias & 1) != 0) Guia(g, quadro, 1.85, Color.FromArgb(200, 0, 200, 255), "1.85");
             if ((guias & 2) != 0) Guia(g, quadro, 2.39, Color.FromArgb(200, 255, 140, 0), "2.39");
@@ -579,6 +633,8 @@ public class RtJanela : Form {
 
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
+        // Ctrl+clique: clique remoto no projetor (vale tambem encaixado na barra)
+        if ((ModifierKeys & Keys.Control) != 0 && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)) { RemotoMarcar(e); return; }
         if (e.Button != MouseButtons.Left || encaixado) return;
         if (btnMin.Contains(e.Location)) { Alternar(); return; }
         ReleaseCapture();
@@ -586,15 +642,91 @@ public class RtJanela : Form {
         Salvar();
     }
 
+    // ---------- clique remoto ----------
+    // retangulo do monitor (pelo nome do dispositivo), lido ao vivo (Screen.AllScreens fica em cache)
+    static bool RetMonitor(string dev, out Rectangle r) {
+        Rectangle achado = Rectangle.Empty;
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, ref RECT rr, IntPtr l) {
+            var mi = new MONITORINFOEX(); mi.cbSize = Marshal.SizeOf(mi);
+            if (GetMonitorInfo(h, ref mi) && mi.szDevice == dev)
+                achado = new Rectangle(mi.rcMonitor.L, mi.rcMonitor.T, mi.rcMonitor.R - mi.rcMonitor.L, mi.rcMonitor.B - mi.rcMonitor.T);
+            return true;
+        }, IntPtr.Zero);
+        r = achado;
+        return !r.IsEmpty;
+    }
+
+    void RemotoMarcar(MouseEventArgs e) {
+        if (ultQuadro.IsEmpty || !ultQuadro.Contains(e.Location) || cap.Alvo == null) return;
+        Rectangle mon;
+        if (!RetMonitor(cap.Alvo, out mon)) return;
+        double fx = (e.X - ultQuadro.X + 0.5) / ultQuadro.Width, fy = (e.Y - ultQuadro.Y + 0.5) / ultQuadro.Height;
+        Point alvo = new Point(mon.X + Math.Min(mon.Width - 1, (int)(fx * mon.Width)), mon.Y + Math.Min(mon.Height - 1, (int)(fy * mon.Height)));
+        // segundo clique do duplo clique (mesmo botao, ainda esperando o Ctrl): vira 2 cliques no primeiro ponto
+        if (remPendente && e.Clicks >= 2 && remBotao == e.Button) remCliques = 2;
+        else { remAlvo = alvo; remBotao = e.Button; remCliques = 1; remMarca = e.Location; }
+        remPendente = true; remDesde = DateTime.Now;
+        tmrRemoto.Start();
+        Invalidate();
+    }
+
+    void RemotoTick() {
+        if (remPendente) {
+            bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+            bool botao = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if ((DateTime.Now - remDesde).TotalSeconds > 6) { remPendente = false; tmrRemoto.Stop(); Invalidate(); return; }   // desistiu
+            if (ctrl || botao) return;   // so depois de soltar o Ctrl (e o botao)
+            remPendente = false;
+            try { RemotoClicar(remAlvo, remBotao == MouseButtons.Right, remCliques); } catch { }
+            remMarcaAte = DateTime.Now.AddMilliseconds(900);
+            Invalidate();
+            return;
+        }
+        if (DateTime.Now >= remMarcaAte) { tmrRemoto.Stop(); Invalidate(); }
+    }
+
+    static INPUT Mov(uint flags, int x, int y) {
+        // coordenadas absolutas na area de trabalho virtual (todas as telas), 0..65535
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+        var i = new INPUT(); i.type = 0;
+        i.mi.dx = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1));
+        i.mi.dy = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
+        i.mi.flags = flags | 0x0001 | 0x8000 | 0x4000;   // MOVE | ABSOLUTE | VIRTUALDESK
+        return i;
+    }
+
+    static void RemotoClicar(Point alvo, bool direito, int cliques) {
+        uint down = direito ? 0x0008u : 0x0002u, up = direito ? 0x0010u : 0x0004u;
+        using (var mx = new Mutex(true, @"Local\OLGA_CliqueRemoto")) {
+            PT orig; GetCursorPos(out orig);
+            RECT clip; bool temClip = GetClipCursor(out clip);
+            ClipCursorNulo(IntPtr.Zero);
+            // tudo num SendInput so: vai, clica (cada evento leva a posicao), volta
+            var l = new System.Collections.Generic.List<INPUT>();
+            l.Add(Mov(0, alvo.X, alvo.Y));
+            for (int c = 0; c < cliques; c++) { l.Add(Mov(down, alvo.X, alvo.Y)); l.Add(Mov(up, alvo.X, alvo.Y)); }
+            l.Add(Mov(0, orig.X, orig.Y));
+            SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            // espera o Windows processar (o ponteiro de volta ao lugar) e devolve a trava
+            Thread.Sleep(20);
+            DateTime lim = DateTime.Now.AddMilliseconds(300);
+            PT p;
+            while (DateTime.Now < lim && GetCursorPos(out p) && (p.X != orig.X || p.Y != orig.Y)) Thread.Sleep(5);
+            if (temClip) ClipCursor(ref clip);
+        }
+    }
+
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        Cursor = btnMin.Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+        Cursor = (ModifierKeys & Keys.Control) != 0 && ultQuadro.Contains(e.Location) ? Cursors.Cross
+            : (btnMin.Contains(e.Location) ? Cursors.Hand : Cursors.Default);
         Invalidate(btnMin);
     }
 
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
 
     protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x7B && (ModifierKeys & Keys.Control) != 0) return;   // Ctrl+direito = clique remoto, sem menu
         if (m.Msg == 0x214) { // WM_SIZING: mantem a proporcao do projetor
             RECT r = (RECT)Marshal.PtrToStructure(m.LParam, typeof(RECT));
             int lado = m.WParam.ToInt32();
@@ -610,7 +742,7 @@ public class RtJanela : Form {
             return;
         }
         base.WndProc(ref m);
-        if (m.Msg == 0x84 && (int)m.Result == 1 && !encaixado) { // bordas viram alca de redimensionar
+        if (m.Msg == 0x84 && (int)m.Result == 1 && !encaixado && (ModifierKeys & Keys.Control) == 0) { // bordas viram alca de redimensionar
             long lp = m.LParam.ToInt64();
             Point p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
             if (btnMin.Contains(p)) return;
