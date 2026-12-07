@@ -48,7 +48,9 @@
 # logo para a pasta Logos do PotPlayer (UAC). Instala o PotPlayer pelo winget se faltar. Guarda backup das
 # configuracoes anteriores em C:\Scripts\PotPlayer_antes_OLGA.reg; desmarcar devolve.
 #
-# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, Retorno, RetornoAudio, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
+# Playback OLGA virou programa proprio (OLGA_SOFTWARE\PLAYBACK, instalador OLGA_Playback_Setup.exe): nao esta mais aqui.
+#
+# Nomes: PotPlayerOLGA, SemOverlayNvidia, ModoSessao, TelaPreta, Retorno, RetornoAudio, TomTeste, FormatoAudio, AlternarTela, AlternarAudio, EjetarDisco, EjetarMenu, Lixeira, IconesDesktop, Programas, VUMeter, Monitor, TelaScope, TaxaTela, MenuClassico, DetalhesPastas, BarraLimpa
 #
 # BarraLimpa: tira da barra de tarefas Pesquisar e Visao de Tarefas (Win10 e 11), Cortana, Noticias e
 # Interesses, Reunir Agora e Pessoas (Win10), Widgets, Chat e Copilot (Win11). Guarda os valores anteriores
@@ -59,6 +61,7 @@
 # Zera as vistas salvas pasta a pasta (backup .reg em C:\Scripts) e reinicia o Explorador.
 # Desmarcar devolve os padroes anteriores (as pastas ja abertas continuam em Detalhes).
 #
+# Programas: icone que abre o Adicionar ou remover programas do Windows (Aplicativos instalados).
 # Lixeira: icone da Lixeira na bandeja; ao instalar, esconde a Lixeira da Area de Trabalho
 # (ao desinstalar, ela volta). Da para mostrar/esconder depois pelo menu do icone.
 #
@@ -108,6 +111,8 @@ $CATALOGO = @(
         Desc = 'Clique abre a Lixeira; menu esvazia. Some da Area de Trabalho (volta se desmarcar).' }
     [pscustomobject]@{ Nome = 'IconesDesktop'; Padrao = $true; Titulo = 'Esconder / mostrar icones da Area de Trabalho';
         Desc = 'Clique esconde ou mostra os icones (opcao do Windows; nada e ocultado nos arquivos).' }
+    [pscustomobject]@{ Nome = 'Programas';     Padrao = $true;  Titulo = 'Adicionar ou remover programas (bandeja)';
+        Desc = 'Clique abre os Aplicativos instalados do Windows; menu: Painel de Controle, inicializacao.' }
     [pscustomobject]@{ Nome = 'VUMeter';       Padrao = $true;  Titulo = 'VU meter da saida de audio';
         Desc = 'Icone e um mini VU ao vivo; clique mostra/esconde o medidor por canal (pico, CLIP, canal mudo).' }
     [pscustomobject]@{ Nome = 'Monitor';       Padrao = $true;  Titulo = 'Monitor do PC (temperatura, uso, discos, rede)';

@@ -3,14 +3,18 @@
 # Branco 100%, Cinza 18%), qual tela (padrao: a primeira que nao e a principal) e Fechar.
 # Janela sem borda, sempre na frente, fora do Alt+Tab, nao rouba o foco, sem ponteiro em cima; ocupa o
 # monitor inteiro e se reajusta se a resolucao mudar (ex.: TelaScope 1920x804). Esc (com foco nela) fecha.
-# Fecha sozinha quando o DCP-o-matic Player ou o PotPlayer entra em tela cheia na mesma tela
-# (senao o publico veria preto no lugar do filme).
+# Fecha sozinha quando o DCP-o-matic Player ou o PotPlayer ENTRA em tela cheia na mesma tela depois de o preto
+# estar aberto (senao o publico veria preto no lugar do filme).
+# EMERGENCIA (03/12/2026): aberta com um player JA em tela cheia naquela tela, a tela preta fica por cima dele e so
+# fecha a mao (clique no icone); a cada 250 ms confere se continua na frente no meio da tela e volta se o player a cobriu.
 # Framing no estilo dos TESTE_2K_FLAT/SCOPE: borda branca = limite da imagem, cantos coloridos, cruz,
 # 5% amarelo / 10% ciano, grade, TOPO/BASE/ESQ/DIR, formato e resolucao reais da tela e relogio ao vivo.
 # Logo: OLGA_logo.png ao lado deste script (se faltar, escreve "OLGA").
 # Quando a tela preta cobre a TELA PRINCIPAL (ex.: telas duplicadas -> uma tela so; bandeja e barra ficam
 # por baixo): duplo clique nela fecha (so na principal; clique simples nao faz nada). E o Ctrl+Alt+B do
 # AlternarTela volta para Estender, e ai a tela preta volta sozinha para a 2a tela.
+# 02/12/2026: a cada segundo confere a janela de verdade (IsWindowVisible): se a tela preta aparecer com o programa
+# achando que esta fechada (algo de fora mostrou a janela escondida), esconde de novo; o icone segue o estado real.
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -113,6 +117,35 @@ public class OlgaTelaForm : Form {
         base.OnFormClosing(e);
     }
     public void Encerrar() { saindo = true; }
+    [DllImport("user32.dll", EntryPoint = "ShowWindow")] static extern bool ShowWindowNat(IntPtr h, int cmd);
+    public struct PONTO { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PONTO p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+    // continua na frente? (no meio e nos cantos da tela) senao volta para o topo sem ativar (true = precisou voltar)
+    public bool GarantirFrente() {
+        if (!IsHandleCreated || !Visible) return false;
+        var t = Alvo(); if (t == null || t.Principal) return false;   // na principal nao (cobriria menus do operador)
+        var r = Bounds;
+        int[][] pts = { new[] { r.Left + r.Width / 2, r.Top + r.Height / 2 }, new[] { r.Left + 4, r.Top + 4 }, new[] { r.Right - 5, r.Bottom - 5 } };
+        bool coberta = false;
+        foreach (var q in pts) {
+            var pt = new PONTO(); pt.X = q[0]; pt.Y = q[1];
+            IntPtr h = WindowFromPoint(pt);
+            if (h == IntPtr.Zero) continue;
+            IntPtr raiz = GetAncestor(h, 2);
+            if ((raiz != IntPtr.Zero ? raiz : h) != Handle) { coberta = true; break; }
+        }
+        if (!coberta) return false;
+        SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);   // TOPMOST, NOSIZE|NOMOVE|NOACTIVATE
+        return true;
+    }
+    // descompasso: a janela esta na tela mas o programa acha que esta fechada -> esconde de verdade (true = corrigiu)
+    public bool Conferir() {
+        if (!IsHandleCreated || Visible || !IsWindowVisible(Handle)) return false;
+        ShowWindowNat(Handle, 0);   // SW_HIDE
+        return true;
+    }
 
     // logo preta com transparencia -> branca
     static Bitmap Branco(Bitmap src) {
@@ -420,14 +453,34 @@ function Update-Icone {
     $script:hIcone = $h
     $alvo = $tela.Alvo()
     $onde = $(if ($alvo) { $(if ($alvo.Principal) { 'tela principal' } else { '2a tela' }) } else { 'sem tela' })
-    $t = $(if ($tela.Visible) { 'Tela: ' + (Get-NomeConteudo $tela.Conteudo) + ' (' + $onde + ')' + $(if ($alvo -and $alvo.Principal) { ' 2 cliques fecha' } else { '' }) } else { 'Tela preta: fechada (clique: preto na ' + $onde + ')' })
+    $t = $(if ($tela.Visible -and $script:emergencia) { 'Tela preta: EMERGENCIA (so fecha a mao)' } elseif ($tela.Visible) { 'Tela: ' + (Get-NomeConteudo $tela.Conteudo) + ' (' + $onde + ')' + $(if ($alvo -and $alvo.Principal) { ' 2 cliques fecha' } else { '' }) } else { 'Tela preta: fechada (clique: preto na ' + $onde + ')' })
     if ($t.Length -gt 63) { $t = $t.Substring(0, 60) + '...' }
     $tray.Text = $t
 }
 
-function Open-Tela($c) { $tela.Abrir($c); Update-Icone }
-function Close-Tela { $tela.Fechar(); Update-Icone }
+# emergencia: aberta com um player ja em tela cheia nesta tela -> nao fecha sozinha
+$script:emergencia = $false
+$script:playerCheia = $false
+function Test-PlayerCheia {
+    $pids = @(Get-Process -Name $PLAYERS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if (-not $pids.Count) { return $false }
+    $alvo = $tela.Alvo()
+    return [bool]($alvo -and [OlgaTelaForm]::PlayerTelaCheia([int[]]$pids, $alvo.R))
+}
+function Open-Tela($c) {
+    $jaAberta = $tela.Visible
+    $tela.Abrir($c)
+    if (-not $jaAberta) {
+        $script:playerCheia = Test-PlayerCheia
+        $script:emergencia = $script:playerCheia
+        if ($script:emergencia) { $tray.ShowBalloonTip(2500, 'Tela preta: EMERGENCIA', 'Por cima do player em tela cheia. So sai quando voce fechar (clique no icone).', 'Warning') }
+    }
+    [void]$tela.GarantirFrente()
+    Update-Icone
+}
+function Close-Tela { $script:emergencia = $false; $tela.Fechar(); Update-Icone }
 
+$PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $itensConteudo = @()
@@ -479,28 +532,34 @@ $tray.add_MouseClick({
     param($s, $e)
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { if ($tela.Visible) { Close-Tela } else { Open-Tela 'Preto' } }
 })
-$tela.add_Fechou({ Update-Icone })
+$tela.add_Fechou({ $script:emergencia = $false; Update-Icone })
 Update-Icone
 $tray.Visible = $true
 
 # a cada segundo: segue a resolucao da tela, atualiza o relogio do Framing e sai da frente se um player
-# (DCP-o-matic Player ou PotPlayer) entrar em tela cheia na mesma tela
-$PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
+# (DCP-o-matic Player ou PotPlayer) ENTRAR em tela cheia na mesma tela (nao se ja estava: emergencia)
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.add_Tick({
+    if ($tela.Conferir()) { Update-Icone; $tray.ShowBalloonTip(2500, 'Tela preta', 'A tela preta tinha aparecido sozinha e foi fechada.', 'Warning') }
     if (-not $tela.Visible) { return }
     $tela.Ajustar()
-    $pids = @(Get-Process -Name $PLAYERS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    if ($pids.Count) {
-        $alvo = $tela.Alvo()
-        if ($alvo -and [OlgaTelaForm]::PlayerTelaCheia([int[]]$pids, $alvo.R)) {
-            Close-Tela
-            $tray.ShowBalloonTip(2500, 'Tela preta', 'Fechada: um player entrou em tela cheia nesta tela.', 'Info')
-        }
+    if ($script:emergencia) { return }
+    $cheia = Test-PlayerCheia
+    $entrou = $cheia -and -not $script:playerCheia
+    $script:playerCheia = $cheia
+    if ($entrou) {
+        Close-Tela
+        $tray.ShowBalloonTip(2500, 'Tela preta', 'Fechada: um player entrou em tela cheia nesta tela.', 'Info')
     }
 })
 $timer.Start()
+
+# 250 ms: a tela preta continua na frente (um player em tela cheia pode se por por cima)
+$timerFrente = New-Object System.Windows.Forms.Timer
+$timerFrente.Interval = 250
+$timerFrente.add_Tick({ if ($tela.Visible) { [void]$tela.GarantirFrente() } })
+$timerFrente.Start()
 
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
 try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'TelaPreta', 52) } catch { }
@@ -508,6 +567,7 @@ try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($t
 [System.Windows.Forms.Application]::Run()
 
 $timer.Stop()
+$timerFrente.Stop()
 $tela.Encerrar()
 $tela.Close()
 $tray.Dispose()

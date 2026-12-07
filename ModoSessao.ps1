@@ -10,6 +10,8 @@
 # Menu: "Ligar sozinho com o DCP-o-matic Player ou o PotPlayer em tela cheia" (liga quando um player entra em
 # tela cheia; se ligou sozinho, desliga quando o player fecha ou fica 5 min sem tela cheia; desligado a mao com o
 # player em tela cheia, so religa depois que ele sair da tela cheia e entrar de novo) e pausar/retomar o Windows Update (UAC).
+# Tambem liga sozinho com o Playback OLGA aberto (fora do repouso): mutex Local\OLGA_Playback_Ativo, desde que o
+# Playback nao esteja com a sessao propria (Local\OLGA_Playback_SessaoPropria); desliga quando o Playback recolhe.
 # Clique remoto do Retorno (Ctrl+clique): enquanto existir o mutex Local\OLGA_CliqueRemoto, a trava nao e reaplicada.
 # Trava do mouse (era o TravaMouse): com o modo ligado, o ponteiro fica preso na tela escolhida (padrao: a
 # principal), reaplicando a cada 150 ms se o Windows soltar; Ctrl+Alt+Del solta em emergencia. Submenu
@@ -22,6 +24,9 @@
 # trava, mantendo o tamanho e o maximizado; players e janelas OLGA ficam. Item do menu desliga (JanelasForaProjetor).
 # Icone: play branco em circulo vermelho (ligado) / play cinza em contorno (desligado); cadeadinho laranja
 # no canto quando o mouse esta preso.
+# Fundo preto (FundoPreto, padrao 1): com o modo ligado, o papel de parede das telas fora da trava vira preto (se o
+# player fechar, o projetor nao mostra a area de trabalho); em Duplicar, nas duas. Original por monitor em ...\Fundo.
+# Impor tela estendida (ImporEstendida, padrao 1): com o modo ligado, Duplicar volta para Estender (como o Playback).
 # -Restaurar: so devolve o estado salvo e sai (usado pelo instalar.ps1 ao desinstalar).
 # Arquivo em ASCII puro.
 
@@ -276,6 +281,8 @@ public static class OlgaSessaoTrava {
 # ---- janelas fora do projetor: com o modo ligado, janela comum que abrir (ou ja estiver) em outra tela
 # vai para a tela da trava (a principal, por padrao). Ficam onde estao: players, janelas OLGA (WinForms do
 # PowerShell), barras, menus, dicas e janelas de ferramenta. Evento do Windows (na hora) + varredura 150 ms.
+# Tambem ficam as janelas que o Playback OLGA levou para o projetor de proposito (item janela ao vivo, tela cheia
+# atras da saida): lista de hwnds em HKCU\Software\OLGA\JanelasNoProjetor (Lista), lida no maximo a cada 0,5 s.
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -321,6 +328,20 @@ public static class OlgaSessaoJanelas {
     static string alvoDev;
     public static int Movidas;
     public static string Ultima = "";
+    static HashSet<long> doPlayback = new HashSet<long>();
+    static DateTime lidoPlayback = DateTime.MinValue;
+    static void LerPlayback() {
+        if ((DateTime.Now - lidoPlayback).TotalMilliseconds < 500) return;
+        lidoPlayback = DateTime.Now;
+        var novo = new HashSet<long>();
+        try {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\OLGA\JanelasNoProjetor")) {
+                var s = k == null ? null : k.GetValue("Lista") as string;
+                if (s != null) foreach (var p in s.Split(';')) { long v; if (long.TryParse(p, out v)) novo.Add(v); }
+            }
+        } catch { }
+        doPlayback = novo;
+    }
 
     public static bool Ativo { get { return alvoDev != null; } }
 
@@ -402,6 +423,7 @@ public static class OlgaSessaoJanelas {
         string nome = NomeProcesso(pid);
         if (livres.Contains(nome)) return;
         if (string.Equals(nome, "powershell", StringComparison.OrdinalIgnoreCase) && cls.StartsWith("WindowsForms")) return;   // janelas OLGA
+        LerPlayback(); if (doPlayback.Contains(h.ToInt64())) return;   // levada para o projetor pelo Playback OLGA
 
         int n; tentativas.TryGetValue(h, out n);
         if (n >= 5) return;                            // janela que se recusa a sair (ex.: elevada): desiste
@@ -427,6 +449,81 @@ public static class OlgaSessaoJanelas {
         wp.flags = 0;
         if (SetWindowPlacement(h, ref wp)) { Movidas++; Ultima = nome + " (" + cls + ")"; }
     }
+}
+'@
+
+# papel de parede por monitor (IDesktopWallpaper, Windows 8+): Monitores() lista os monitores com o id do papel de
+# parede, a tela do Windows (\\.\DISPLAYn) e o retangulo (Ativo=false se o monitor nao tem area propria, ex. Duplicar)
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class OlgaSessaoMonitor { public string Id, Dev; public bool Ativo; public int X, Y, W, H; }
+
+public static class OlgaSessaoFundo {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [ComImport, Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDesktopWallpaper {
+        void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string m, [MarshalAs(UnmanagedType.LPWStr)] string w);
+        [return: MarshalAs(UnmanagedType.LPWStr)] string GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string m);
+        [return: MarshalAs(UnmanagedType.LPWStr)] string GetMonitorDevicePathAt(uint i);
+        uint GetMonitorDevicePathCount();
+        RECT GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string m);
+    }
+    [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")] class DesktopWallpaper { }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
+
+    static IDesktopWallpaper Novo() { return (IDesktopWallpaper)new DesktopWallpaper(); }
+
+    // id do monitor (\\?\DISPLAY#...#{e6f07b5f-...}) -> tela do Windows (\\.\DISPLAYn)
+    static Dictionary<string, string> Telas() {
+        var r = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var a = new DISPLAY_DEVICE(); a.cb = Marshal.SizeOf(a);
+        for (uint i = 0; EnumDisplayDevices(null, i, ref a, 0); i++) {
+            var m = new DISPLAY_DEVICE(); m.cb = Marshal.SizeOf(m);
+            for (uint j = 0; EnumDisplayDevices(a.DeviceName, j, ref m, 1); j++) {
+                if (!string.IsNullOrEmpty(m.DeviceID)) r[m.DeviceID] = a.DeviceName;
+                m = new DISPLAY_DEVICE(); m.cb = Marshal.SizeOf(m);
+            }
+            a = new DISPLAY_DEVICE(); a.cb = Marshal.SizeOf(a);
+        }
+        return r;
+    }
+
+    public static List<OlgaSessaoMonitor> Monitores() {
+        var lista = new List<OlgaSessaoMonitor>();
+        var w = Novo();
+        var telas = Telas();
+        uint n = w.GetMonitorDevicePathCount();
+        for (uint i = 0; i < n; i++) {
+            var m = new OlgaSessaoMonitor();
+            try { m.Id = w.GetMonitorDevicePathAt(i); } catch { continue; }
+            if (string.IsNullOrEmpty(m.Id)) continue;
+            string d; m.Dev = telas.TryGetValue(m.Id, out d) ? d : "";
+            try { RECT r = w.GetMonitorRECT(m.Id); m.X = r.L; m.Y = r.T; m.W = r.R - r.L; m.H = r.B - r.T; m.Ativo = m.W > 0 && m.H > 0; }
+            catch { m.Ativo = false; }
+            lista.Add(m);
+        }
+        return lista;
+    }
+
+    public static string Ler(string id) { try { return Novo().GetWallpaper(id) ?? ""; } catch { return null; } }
+    public static bool Gravar(string id, string arquivo) { try { Novo().SetWallpaper(id, arquivo ?? ""); return true; } catch { return false; } }
+
+    // Estender (SDC_APPLY | SDC_TOPOLOGY_EXTEND), o mesmo do AlternarTela e do Playback; 0 = deu certo
+    [DllImport("user32.dll")] static extern int SetDisplayConfig(uint numPaths, IntPtr paths, uint numModes, IntPtr modes, uint flags);
+    public static int Estender() { try { return SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, 0x80 | 0x4); } catch { return -1; } }
 }
 '@
 
@@ -469,9 +566,75 @@ function Invoke-SessaoUAC([string]$pedido, [bool]$esperar) {
     return $true
 }
 
+# papel de parede: com o modo ligado (opcao FundoPreto, padrao 1) toda tela que nao e a da trava fica com fundo
+# preto, para o papel de parede nao aparecer no projetor se o player fechar. Em Duplicar as telas tem um fundo so:
+# fica preto nas duas. O original de cada monitor fica em HKCU\Software\OLGA\ModoSessao\Fundo (nome = id do
+# monitor) e volta ao desligar (tambem na abertura, se sobrou de uma queda).
+$REGFUNDO = 'Software\OLGA\ModoSessao\Fundo'
+# a mesma imagem do Playback OLGA (um nao guarda como 'original' o preto que o outro pos)
+$PRETO = Join-Path $env:LOCALAPPDATA 'OLGA\fundo_preto.png'
+function Get-ImagemPreta {
+    if (-not (Test-Path $PRETO)) {
+        New-Item -ItemType Directory -Force (Split-Path $PRETO) | Out-Null
+        $bmp = New-Object System.Drawing.Bitmap 3840, 2160
+        $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::Black); $g.Dispose()
+        $bmp.Save($PRETO, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    }
+    return $PRETO
+}
+function Sync-Fundo([bool]$tudoDeVolta) {
+    try {
+        $mons = @([OlgaSessaoFundo]::Monitores())
+        $querer = @{}
+        if (-not $tudoDeVolta -and $script:ligado -and (Get-Reg 'FundoPreto' '1') -eq '1') {
+            $ativos = @($mons | Where-Object { $_.Ativo })
+            $areas = @($ativos | ForEach-Object { "$($_.X),$($_.Y),$($_.W),$($_.H)" } | Select-Object -Unique)
+            if ($areas.Count -le 1) { foreach ($m in $mons) { $querer[$m.Id] = $true } }
+            else {
+                $a = [OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' ''))
+                foreach ($m in $ativos) {
+                    $daTrava = $a -and $(if ($m.Dev) { $m.Dev -eq $a.Dev } else { $m.X -eq $a.X -and $m.Y -eq $a.Y })
+                    if (-not $daTrava) { $querer[$m.Id] = $true }
+                }
+            }
+        }
+        $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($REGFUNDO)
+        try {
+            $guard = @{}
+            foreach ($n in $k.GetValueNames()) { $guard[$n] = [string]$k.GetValue($n) }
+            # fundo preto onde falta
+            foreach ($id in @($querer.Keys)) {
+                if ($guard.ContainsKey($id)) { continue }
+                $preto = Get-ImagemPreta
+                $atual = [OlgaSessaoFundo]::Ler($id)
+                if ($null -eq $atual -or $atual -ieq $preto) { continue }
+                # imagem original apagada do disco: guarda a copia que o Windows mantem, para ter o que devolver
+                if ($atual -and -not (Test-Path -LiteralPath $atual)) {
+                    $tw = Join-Path $env:APPDATA 'Microsoft\Windows\Themes\TranscodedWallpaper'
+                    if (Test-Path -LiteralPath $tw) {
+                        $copia = Join-Path (Split-Path $PRETO) ('ModoSessao_fundo_' + $guard.Count + '.jpg')
+                        Copy-Item -LiteralPath $tw $copia -Force; $atual = $copia
+                    }
+                }
+                $k.SetValue($id, $atual)
+                if (-not [OlgaSessaoFundo]::Gravar($id, $preto)) { $k.DeleteValue($id, $false) }
+            }
+            # devolve o original onde nao e mais para ficar preto (desligou, opcao desmarcada, tela da trava mudou)
+            foreach ($id in @($guard.Keys)) {
+                if ($querer.ContainsKey($id)) { continue }
+                $presente = @($mons | Where-Object { $_.Id -eq $id }).Count -gt 0
+                if (-not $presente -and $script:ligado -and -not $tudoDeVolta) { continue }   # projetor desconectado: devolve depois
+                [void][OlgaSessaoFundo]::Gravar($id, $guard[$id])
+                $k.DeleteValue($id, $false)
+            }
+        } finally { $k.Close() }
+    } catch { }
+}
+
 # devolve o que foi guardado (tambem usado na abertura, se sobrou Ligado=1)
 function Restore-Estado {
     [OlgaSessaoJanelas]::Desligar()
+    Sync-Fundo $true
     [void](Invoke-SessaoUAC 'normal' $true)
     $su = Get-Reg 'SomUACAnterior' ''
     if ($su -like 'v:*' -and (Test-Path $SOMUAC)) { Set-ItemProperty $SOMUAC -Name '(default)' -Value $su.Substring(2) }
@@ -501,7 +664,7 @@ try { $temMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexExce
 if (-not $temMutex) { exit }
 
 # sobrou ligado de uma queda/reboot: devolve tudo antes de comecar
-if ((Get-Reg 'Ligado' '0') -eq '1') { Restore-Estado }
+if ((Get-Reg 'Ligado' '0') -eq '1') { Restore-Estado } else { Sync-Fundo $true }
 
 $script:ligado = $false
 $script:automatico = $false
@@ -579,9 +742,32 @@ function Update-Icone {
 $PLAYERS = 'dcpomatic2_player', 'PotPlayerMini64', 'PotPlayer64', 'PotPlayerMini', 'PotPlayer'
 function Set-JanelasForaProjetor {
     if ($script:ligado -and (Get-Reg 'JanelasForaProjetor' '1') -eq '1') {
-        [OlgaSessaoJanelas]::Ligar(([OlgaSessaoTrava]::Alvo((Get-Reg 'TravaTela' ''))).Dev, [string[]]$PLAYERS)
+        # a escolha crua (vazio = a principal do momento), nao o nome resolvido: ao passar de Duplicar para Estender o
+        # Windows renomeia as telas (a DISPLAY1 da principal virou o projetor) e as janelas iam todas para la
+        $dev = Get-Reg 'TravaTela' ''
+        if ($dev -and -not ([OlgaSessaoTrava]::Telas() | Where-Object { $_.Dev -eq $dev })) { $dev = '' }
+        [OlgaSessaoJanelas]::Ligar($dev, [string[]]$PLAYERS)
     } else { [OlgaSessaoJanelas]::Desligar() }
 }
+
+# tela estendida: com o modo ligado (opcao ImporEstendida, padrao 1), se o Windows ficar com uma tela so (Duplicar),
+# volta para Estender; sem segundo monitor ligado o Windows recusa e tenta de novo a cada 30 s
+$script:proxEstender = [datetime]::MinValue
+function Invoke-ImporEstendida {
+    if (-not $script:ligado -or (Get-Reg 'ImporEstendida' '1') -ne '1' -or (Get-Date) -lt $script:proxEstender) { return $false }
+    if ([System.Windows.Forms.Screen]::AllScreens.Count -gt 1) { return $false }
+    $r = [OlgaSessaoFundo]::Estender()
+    if ($r -eq 0) {
+        $script:proxEstender = (Get-Date).AddSeconds(5)
+        $tray.ShowBalloonTip(2500, 'Modo sessao', 'O Windows estava com uma tela so (Duplicar): voltei para Estender.', 'Info')
+        return $true
+    }
+    $script:proxEstender = (Get-Date).AddSeconds(30)
+    return $false
+}
+# assinatura das telas: mudou (Duplicar/Estender, projetor ligado ou desligado) -> refaz janelas e papel de parede
+function Get-AssinaturaTelas { return (([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.DeviceName + '=' + $_.Bounds }) -join ';') }
+$script:assinaturaTelas = ''
 
 function Enable-Sessao([bool]$auto) {
     if ($script:ligado) { return }
@@ -614,9 +800,12 @@ function Enable-Sessao([bool]$auto) {
     }
     $script:ligado = $true
     $script:automatico = $auto
+    if (Invoke-ImporEstendida) { Start-Sleep -Milliseconds 1500 }
+    $script:assinaturaTelas = Get-AssinaturaTelas
     Set-JanelasForaProjetor
+    Sync-Fundo $false
     Update-Icone
-    $msg = $(if ($auto) { 'Ligado sozinho: player em tela cheia.' } else { 'Sem suspensao, sem protecao de tela, sons do sistema mudos, Alto desempenho' + $(if ($WIN10) { ', Nao perturbe.' } else { '.' }) })
+    $msg = $(if ($auto) { 'Ligado sozinho: player em tela cheia ou Playback OLGA aberto.' } else { 'Sem suspensao, sem protecao de tela, sons do sistema mudos, Alto desempenho' + $(if ($WIN10) { ', Nao perturbe.' } else { '.' }) })
     if ($script:falhas) { $msg += ' Nao consegui: ' + ($script:falhas -join ', ') + '.' }
     $tray.ShowBalloonTip(2500, 'Modo sessao LIGADO', $msg, 'Info')
 }
@@ -678,6 +867,12 @@ $miAuto = $menu.Items.Add('Ligar sozinho com o DCP-o-matic Player ou o PotPlayer
 $miJanelas = $menu.Items.Add('Nenhuma janela abre no projetor (vao para a tela da trava)')
 $miJanelas.ToolTipText = 'Com o modo ligado: so players e janelas OLGA ficam na outra tela.'
 $miJanelas.add_Click({ Set-Reg 'JanelasForaProjetor' $(if ((Get-Reg 'JanelasForaProjetor' '1') -eq '1') { 0 } else { 1 }); Set-JanelasForaProjetor })
+$miFundo = $menu.Items.Add('Fundo preto no projetor (esconde o papel de parede)')
+$miFundo.ToolTipText = 'Com o modo ligado: se o player fechar, o projetor mostra preto e nao a imagem da area de trabalho. Em Duplicar fica preto nas duas telas. Desligue para usar uma imagem de fundo que possa aparecer.'
+$miFundo.add_Click({ Set-Reg 'FundoPreto' $(if ((Get-Reg 'FundoPreto' '1') -eq '1') { 0 } else { 1 }); Sync-Fundo $false })
+$miEstendida = $menu.Items.Add('Impor tela estendida (Duplicar volta para Estender)')
+$miEstendida.ToolTipText = 'Com o modo ligado: se o Windows ficar com uma tela so, volta para Estender.'
+$miEstendida.add_Click({ Set-Reg 'ImporEstendida' $(if ((Get-Reg 'ImporEstendida' '1') -eq '1') { 0 } else { 1 }); $script:proxEstender = [datetime]::MinValue; [void](Invoke-ImporEstendida) })
 if (-not $WIN10) {
     $miDnd = $menu.Items.Add('Nao perturbe automatico em tela cheia (Windows 11)...')
     $miDnd.ToolTipText = 'Configuracoes > Notificacoes > Ativar Nao incomodar automaticamente > Ao usar um aplicativo no modo de tela inteira'
@@ -717,6 +912,8 @@ $menu.add_Opening({
     $miLigar.Checked = $script:ligado
     $miAuto.Checked = (Get-Reg 'LigarSozinho' '1') -eq '1'
     $miJanelas.Checked = (Get-Reg 'JanelasForaProjetor' '1') -eq '1'
+    $miFundo.Checked = (Get-Reg 'FundoPreto' '1') -eq '1'
+    $miEstendida.Checked = (Get-Reg 'ImporEstendida' '1') -eq '1'
     $miTrava.Checked = Test-TravaAtiva
     $miTrava.Text = 'Trava do mouse' + $(if (Test-TravaAtiva) { ' (presa na ' + (Get-NomeTelaTrava) + ')' } else { '' })
     $miTravaSessao.Checked = (Get-Reg 'TravarNaSessao' '1') -eq '1'
@@ -730,7 +927,7 @@ $menu.add_Opening({
         $mi = New-Object System.Windows.Forms.ToolStripMenuItem ("Tela $n - $($t.W)x$($t.H)" + $(if ($t.Principal) { ' (principal)' } else { '' }))
         $mi.Tag = $t.Dev
         $mi.Checked = $alvo -and $alvo.Dev -eq $t.Dev
-        $mi.add_Click({ param($s, $a) Set-Reg 'TravaTela' $s.Tag; Set-JanelasForaProjetor })
+        $mi.add_Click({ param($s, $a) Set-Reg 'TravaTela' $s.Tag; Set-JanelasForaProjetor; Sync-Fundo $false })
         [void]$miTravaTelas.DropDownItems.Add($mi)
     }
     $d = Get-PausaWU
@@ -754,6 +951,9 @@ $timer.Interval = 2000
 $timer.add_Tick({
     # saida de audio trocada no meio da sessao: os sons do sistema da nova saida tambem ficam mudos
     if ($script:ligado) {
+        [void](Invoke-ImporEstendida)
+        $sig = Get-AssinaturaTelas
+        if ($sig -ne $script:assinaturaTelas) { $script:assinaturaTelas = $sig; Set-JanelasForaProjetor; Sync-Fundo $false }
         $l0 = Get-Reg 'SomAnterior' ''
         $l1 = [OlgaSessao]::SilenciarSistema($l0)
         if ($l1 -ne $l0) { Set-Reg 'SomAnterior' $l1 }
@@ -761,10 +961,14 @@ $timer.add_Tick({
     if ((Get-Reg 'LigarSozinho' '1') -ne '1') { return }
     $pids = @(Get-Process -Name $PLAYERS -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $cheia = $pids.Count -and [OlgaSessao]::PlayerTelaCheia([int[]]$pids)
-    if ($cheia) { $script:ultimaTelaCheia = Get-Date } else { $script:vetoAuto = $false }
+    # Playback OLGA aberto (fora do repouso) e sem sessao propria: conta como player em tela cheia
+    $mx = $null; $pb = $false
+    if ([System.Threading.Mutex]::TryOpenExisting('Local\OLGA_Playback_Ativo', [ref]$mx)) { $mx.Dispose(); $pb = $true }
+    if ($pb -and [System.Threading.Mutex]::TryOpenExisting('Local\OLGA_Playback_SessaoPropria', [ref]$mx)) { $mx.Dispose(); $pb = $false }
+    if ($cheia -or $pb) { $script:ultimaTelaCheia = Get-Date } else { $script:vetoAuto = $false }
     if (-not $script:ligado) {
-        if ($cheia -and -not $script:vetoAuto) { Enable-Sessao $true }
-    } elseif ($script:automatico -and (-not $pids.Count -or ((Get-Date) - $script:ultimaTelaCheia).TotalMinutes -ge 5)) {
+        if (($cheia -or $pb) -and -not $script:vetoAuto) { Enable-Sessao $true }
+    } elseif ($script:automatico -and -not $pb -and (-not $pids.Count -or ((Get-Date) - $script:ultimaTelaCheia).TotalMinutes -ge 5)) {
         Disable-Sessao
     }
 })
