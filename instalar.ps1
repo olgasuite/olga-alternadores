@@ -7,6 +7,12 @@
 #   instalar.ps1 -Itens AlternarAudio,TaxaTela     instala/atualiza so esses (os outros ficam como estao)
 #   instalar.ps1 -Todos                            instala/atualiza todos
 #   instalar.ps1 -Remover TelaScope                desinstala esses
+#   instalar.ps1 -SoNaBarra VUMeter,Monitor        esses icones saem da bandeja do sistema e ficam so na Barra OLGA
+#   instalar.ps1 -NoRelogio VUMeter                esses voltam para a bandeja do sistema
+#
+# Barra OLGA: OBRIGATORIA (sempre instalada e sempre na bandeja do sistema). E por ela que se chega aos icones que o
+# usuario tirou da bandeja. Na janela, cada icone tem a caixa "na bandeja" (marcada por padrao); desmarcada = so na Barra OLGA
+# (HKCU\Software\OLGA\Relogio, valor <Nome> = 0). Da para mudar depois pelo botao "..." da Barra OLGA.
 # IconesDesktop: clique na bandeja esconde/mostra os icones da Area de Trabalho (a opcao "Mostrar icones
 # da area de trabalho" do Windows). Ao desinstalar, se estiverem escondidos, voltam.
 #
@@ -73,7 +79,7 @@
 # de video (NVIDIA, AMD ou Intel). Sem ela o icone abre, mas avisa ao tentar trocar.
 # Arquivo em ASCII puro.
 
-param([string[]]$Itens, [switch]$Todos, [string[]]$Remover, [switch]$Estado, [string]$ArquivoLog)
+param([string[]]$Itens, [switch]$Todos, [string[]]$Remover, [switch]$Estado, [string]$ArquivoLog, [string[]]$SoNaBarra, [string[]]$NoRelogio)
 # -Estado: so responde (JSON) o que esta instalado neste PC - usado pelo menu "..." da Barra OLGA
 
 $origem = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -97,6 +103,9 @@ $VISTADETALHES = 'HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPHx8fEUAAAAAAAAAAAAAAAAAA
 
 # Nome = arquivo .ps1/.vbs (EjetarMenu usa os arquivos do EjetarDisco); Padrao = marcado na 1a instalacao
 $CATALOGO = @(
+    # primeiro: obrigatoria, e ja aberta quando os outros icones sobem (os que sao 'so na barra' somem do relogio na hora)
+    [pscustomobject]@{ Nome = 'BarraOLGA';     Padrao = $true;  Titulo = 'Barra OLGA no topo da tela (obrigatoria)';
+        Desc = 'Sempre na bandeja. Clique: os icones OLGA descem numa barra no topo, inclusive os tirados da bandeja.' }
     [pscustomobject]@{ Nome = 'ModoSessao';    Padrao = $true;  Titulo = 'Modo sessao (sem suspensao, sem avisos)';
         Desc = 'Clique: sem suspensao, sons do sistema mudos, mouse preso na tela principal. Liga sozinho com o player.' }
     [pscustomobject]@{ Nome = 'AlternarTela';  Padrao = $true;  Titulo = 'Duplicar / Estender tela';
@@ -141,11 +150,22 @@ $CATALOGO = @(
         Desc = 'Tira Pesquisar, Visao de Tarefas, Widgets/Noticias, Cortana, Chat, Copilot, Reunir Agora.' }
     [pscustomobject]@{ Nome = 'DetalhesPastas'; Padrao = $false; Titulo = 'Todas as pastas em Detalhes com as mesmas colunas';
         Desc = 'Nome, tipo, datas, tamanho, duracao, resolucao, bitrate, fps. Reinicia o Explorador.' }
-    [pscustomobject]@{ Nome = 'BarraOLGA';     Padrao = $false; Titulo = 'Barra OLGA no topo da tela';
-        Desc = 'Clique no icone: os icones OLGA descem numa barra no topo e somem sozinhos depois.' }
     [pscustomobject]@{ Nome = 'IconesVisiveis'; Padrao = $false; Titulo = 'Icones OLGA sempre visiveis (sem a setinha ^)';
         Desc = 'Win11: so os OLGA. Win10 e RetroBar: mostra todos os icones. Desmarcar devolve.' }
 )
+
+# icones de bandeja que podem sair do relogio e ficar so na Barra OLGA (lido pelo BarraCliente.ps1)
+$COMICONE = @('ModoSessao', 'AlternarTela', 'AlternarAudio', 'EjetarDisco', 'Lixeira', 'IconesDesktop', 'Programas', 'VUMeter',
+    'Monitor', 'TelaPreta', 'Retorno', 'RetornoAudio', 'TomTeste', 'FormatoAudio', 'TaxaTela', 'TelaScope')
+$REGRELOGIO = 'HKCU:\Software\OLGA\Relogio'
+function Test-NoRelogio([string]$nome) {
+    $v = (Get-ItemProperty $REGRELOGIO -Name $nome -ErrorAction SilentlyContinue).$nome
+    return ($null -eq $v -or [int]$v -ne 0)
+}
+function Set-NoRelogio([string]$nome, [bool]$noRelogio) {
+    if (-not (Test-Path $REGRELOGIO)) { New-Item -Path $REGRELOGIO -Force | Out-Null }
+    New-ItemProperty $REGRELOGIO -Name $nome -Value ([int]$noRelogio) -PropertyType DWord -Force | Out-Null
+}
 
 function Test-Instalado([string]$nome) {
     if ($nome -eq 'EjetarMenu') { return (Test-Path $REGMENU) }
@@ -759,7 +779,10 @@ function Uninstall-Item([string]$nome) {
 }
 
 if ($Estado) {
-    $lista = foreach ($c in $CATALOGO) { [pscustomobject]@{ Nome = $c.Nome; Titulo = $c.Titulo; Instalado = [bool](Test-Instalado $c.Nome) } }
+    $lista = foreach ($c in $CATALOGO) {
+        [pscustomobject]@{ Nome = $c.Nome; Titulo = $c.Titulo; Instalado = [bool](Test-Instalado $c.Nome)
+            Icone = ($COMICONE -contains $c.Nome); Relogio = [bool](Test-NoRelogio $c.Nome) }
+    }
     [Console]::Out.Write((ConvertTo-Json @($lista) -Compress))
     exit 0
 }
@@ -767,14 +790,21 @@ if ($Estado) {
 # ---------- o que fazer ----------
 $nomes = @($CATALOGO | ForEach-Object { $_.Nome })
 $instalar = @(); $remover = @($Remover)   # $remover e $Remover sao a mesma variavel (PowerShell ignora maiusculas)
-$interativo = -not ($Itens -or $Todos -or $Remover)
+$avisoObrig = $null
+$relogio = @{}   # Nome -> $true (no relogio) / $false (so na Barra OLGA)
+$SoNaBarra = @($SoNaBarra | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$NoRelogio = @($NoRelogio | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$interativo = -not ($Itens -or $Todos -or $Remover -or $SoNaBarra -or $NoRelogio)
 
 if (-not $interativo) {
     $Itens = @($Itens | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
     $Remover = @($Remover | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
     foreach ($n in @($Itens) + @($Remover)) { if ($nomes -notcontains $n) { Write-Host "Nome desconhecido: $n (validos: $($nomes -join ', '))"; exit 1 } }
+    foreach ($n in @($SoNaBarra) + @($NoRelogio)) { if ($COMICONE -notcontains $n) { Write-Host "Sem icone de bandeja: $n (validos: $($COMICONE -join ', '))"; exit 1 } }
     $instalar = $(if ($Todos) { $nomes } else { $Itens })
     $remover = $Remover
+    foreach ($n in $SoNaBarra) { $relogio[$n] = $false }
+    foreach ($n in $NoRelogio) { $relogio[$n] = $true }
 } else {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -783,31 +813,64 @@ if (-not $interativo) {
     $f.Text = 'Alternadores OLGA - instalar'
     $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.StartPosition = 'CenterScreen'; $f.Font = New-Object System.Drawing.Font 'Segoe UI', 9
-    $f.ClientSize = New-Object System.Drawing.Size 520, (90 + 52 * $CATALOGO.Count)
+    $LARG = 640
+    # a lista rola quando nao cabe na tela (os botoes ficam sempre a vista)
+    $altLista = 52 * $CATALOGO.Count
+    $maxLista = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height - 190
+    if ($altLista -gt $maxLista) { $altLista = $maxLista }
+    $f.ClientSize = New-Object System.Drawing.Size $LARG, (100 + $altLista)
     $topo = New-Object System.Windows.Forms.Label
-    $topo.Text = "Marque os icones que quer neste PC. Desmarcar um que ja esta instalado desinstala.`nOs marcados sao (re)instalados com a versao desta pasta."
-    $topo.SetBounds(14, 10, 495, 36)
+    $topo.Text = "Marque os icones que quer neste PC. Desmarcar um que ja esta instalado desinstala.`n" +
+        "'Na bandeja': o icone fica na bandeja do sistema (ao lado do relogio). Desmarcado: so na Barra OLGA."
+    $topo.SetBounds(14, 10, $LARG - 25, 36)
     $f.Controls.Add($topo)
-    $caixas = @{}
-    $y = 52
+    $lista = New-Object System.Windows.Forms.Panel
+    $lista.SetBounds(0, 50, $LARG, $altLista); $lista.AutoScroll = $true
+    $f.Controls.Add($lista)
+    $caixas = @{}; $caixasRel = @{}
+    $y = 2
     foreach ($c in $CATALOGO) {
         $inst = Test-Instalado $c.Nome
         $cb = New-Object System.Windows.Forms.CheckBox
         $cb.Text = $c.Titulo + $(if ($inst) { '   (instalado)' } else { '' })
         $cb.Font = New-Object System.Drawing.Font 'Segoe UI', 9, ([System.Drawing.FontStyle]::Bold)
         $cb.Checked = $(if ($primeira) { $c.Padrao } else { $inst })
-        $cb.SetBounds(16, $y, 490, 22)
+        $cb.SetBounds(16, $y, 500, 22)
         $d = New-Object System.Windows.Forms.Label
         $d.Text = $c.Desc; $d.ForeColor = [System.Drawing.Color]::DimGray
-        $d.SetBounds(34, $y + 22, 470, 20)
-        $f.Controls.Add($cb); $f.Controls.Add($d)
+        $d.SetBounds(34, $y + 22, 570, 20)
+        $lista.Controls.Add($cb); $lista.Controls.Add($d)
         $caixas[$c.Nome] = $cb
+        if ($c.Nome -eq 'BarraOLGA') { $cb.Checked = $true; $cb.Enabled = $false }
+        if ($c.Nome -eq 'BarraOLGA' -or $COMICONE -contains $c.Nome) {
+            $cr = New-Object System.Windows.Forms.CheckBox
+            $cr.Text = 'na bandeja'
+            $cr.SetBounds(522, $y, 95, 22)
+            if ($c.Nome -eq 'BarraOLGA') { $cr.Checked = $true; $cr.Enabled = $false }
+            else {
+                $cr.Checked = Test-NoRelogio $c.Nome
+                $cr.Enabled = $cb.Checked
+                # sem o icone instalado, a caixa do relogio nao vale
+                $cb.Tag = $cr
+                $cb.add_CheckedChanged({ param($s, $a) $s.Tag.Enabled = $s.Checked })
+                $caixasRel[$c.Nome] = $cr
+            }
+            $lista.Controls.Add($cr)
+        }
         $y += 52
     }
+    $yb = 50 + $altLista + 12
+    $todosRel = New-Object System.Windows.Forms.LinkLabel
+    $todosRel.Text = 'Todos na bandeja'; $todosRel.SetBounds(16, $yb + 6, 110, 20)
+    $todosRel.add_LinkClicked({ foreach ($x in $caixasRel.Values) { $x.Checked = $true } })
+    $nenhumRel = New-Object System.Windows.Forms.LinkLabel
+    $nenhumRel.Text = 'Todos so na barra'; $nenhumRel.SetBounds(130, $yb + 6, 120, 20)
+    $nenhumRel.add_LinkClicked({ foreach ($x in $caixasRel.Values) { $x.Checked = $false } })
+    $f.Controls.Add($todosRel); $f.Controls.Add($nenhumRel)
     $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = 'Aplicar'; $ok.SetBounds(316, $y + 6, 90, 28); $ok.DialogResult = 'OK'
+    $ok.Text = 'Aplicar'; $ok.SetBounds($LARG - 204, $yb, 90, 28); $ok.DialogResult = 'OK'
     $cancel = New-Object System.Windows.Forms.Button
-    $cancel.Text = 'Cancelar'; $cancel.SetBounds(416, $y + 6, 90, 28); $cancel.DialogResult = 'Cancel'
+    $cancel.Text = 'Cancelar'; $cancel.SetBounds($LARG - 104, $yb, 90, 28); $cancel.DialogResult = 'Cancel'
     $f.Controls.Add($ok); $f.Controls.Add($cancel)
     $f.AcceptButton = $ok; $f.CancelButton = $cancel
     if ($f.ShowDialog() -ne 'OK') { exit }
@@ -815,10 +878,22 @@ if (-not $interativo) {
         if ($caixas[$c.Nome].Checked) { $instalar += $c.Nome }
         elseif (Test-Instalado $c.Nome) { $remover += $c.Nome }
     }
+    foreach ($n in $caixasRel.Keys) { if ($caixas[$n].Checked) { $relogio[$n] = [bool]$caixasRel[$n].Checked } }
+}
+
+# Barra OLGA obrigatoria: entra junto com qualquer icone e so sai se nao sobrar nenhum icone
+$ficam = @($COMICONE | Where-Object { ($instalar -contains $_) -or ((Test-Instalado $_) -and ($remover -notcontains $_)) })
+if ($remover -contains 'BarraOLGA' -and $ficam) {
+    $remover = @($remover | Where-Object { $_ -ne 'BarraOLGA' })
+    $avisoObrig = "Barra OLGA nao removida: e obrigatoria enquanto houver icones OLGA ($($ficam -join ', '))."
+}
+if ($ficam -and $instalar -notcontains 'BarraOLGA' -and -not (Test-Instalado 'BarraOLGA') -and $remover -notcontains 'BarraOLGA') {
+    $instalar += 'BarraOLGA'
 }
 
 # ---------- aplicar ----------
 $log = @()
+if ($avisoObrig) { $log += $avisoObrig }
 $reiniciarBarra = $false
 # na ordem do catalogo (IconesVisiveis por ultimo, com os icones ja abertos)
 $instalar = @($nomes | Where-Object { $instalar -contains $_ })
@@ -827,6 +902,14 @@ foreach ($n in $remover) {
 }
 foreach ($n in $instalar) {
     try { Install-Item $n; $log += "Instalado: $n" } catch { $log += "ERRO ao instalar ${n}: $($_.Exception.Message)" }
+}
+# icones no relogio ou so na Barra OLGA: o BarraCliente de cada icone le em ~1 s (nao precisa reiniciar)
+foreach ($n in $relogio.Keys) {
+    try {
+        $antes = Test-NoRelogio $n
+        Set-NoRelogio $n $relogio[$n]
+        if ($antes -ne $relogio[$n]) { $log += $(if ($relogio[$n]) { "Na bandeja do sistema: $n" } else { "So na Barra OLGA: $n" }) }
+    } catch { $log += "ERRO ao gravar bandeja/barra de ${n}: $($_.Exception.Message)" }
 }
 if ($reiniciarExplorer -and $WIN11) {
     Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue

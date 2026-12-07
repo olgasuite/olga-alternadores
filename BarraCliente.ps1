@@ -5,6 +5,11 @@
 # cliques na barra chegam de volta e sao executados como se fossem na bandeja (clique esquerdo = mesmo
 # evento MouseClick; direito = o mesmo menu). Sem a barra aberta, nao faz nada alem de procura-la.
 # Painel da barra: comandos 3 (encaixar) e 4 (soltar) vao para [OlgaBarCliente]::AoComando (Retorno e VUMeter).
+# Icone junto ao relogio ou so na barra: HKCU\Software\OLGA\Relogio, valor <Nome> = 0 -> sai da bandeja e fica so
+# na Barra OLGA (sem o valor, ou 1 = na bandeja tambem). Relido a cada 1 s: mudar vale na hora, sem reiniciar.
+# A Barra OLGA nunca sai da bandeja. Seguranca: se a barra nao estiver rodando ha 10 s, o icone volta ao relogio.
+# Avisos (balao): usar [OlgaBarCliente]::Aviso($tray, ms, titulo, texto, tipo) no lugar de $tray.ShowBalloonTip.
+# Com o icone so na barra, avisos 'Warning'/'Error' trazem o icone ao relogio enquanto aparecem; 'Info' nao aparece.
 # Arquivo em ASCII puro.
 
 if (-not ('OlgaBarCliente' -as [type])) {
@@ -66,6 +71,46 @@ public static class OlgaBarCliente {
     }
     static int semBarra = 0;
 
+    // ---- junto ao relogio ou so na barra ----
+    public const string REG_RELOGIO = @"Software\OLGA\Relogio";
+    static bool querOculto = false;      // preferencia do usuario: so na barra
+    static bool ocultoPorNos = false;    // fomos nos que tiramos o icone da bandeja (o alternador continua "visivel")
+    static int contaPref = 0, semBarraNenhuma = 0;
+    static DateTime avisoAte = DateTime.MinValue;
+
+    public static bool SoNaBarra(string nm) {
+        if (string.IsNullOrEmpty(nm) || nm == "BarraOLGA") return false;
+        try {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(REG_RELOGIO)) {
+                if (k == null) return false;
+                var v = k.GetValue(nm);
+                return v is int && (int)v == 0;
+            }
+        } catch { return false; }
+    }
+
+    // tira ou devolve o icone da bandeja conforme a preferencia (chamado pelo timer a cada 200 ms)
+    static void AplicarRelogio() {
+        if (ni == null) return;
+        bool ocultar = querOculto && semBarraNenhuma < 50 && DateTime.Now >= avisoAte;
+        try {
+            if (ocultar && ni.Visible) { ni.Visible = false; ocultoPorNos = true; }
+            else if (!ocultar && ocultoPorNos) { ocultoPorNos = false; ni.Visible = true; }
+        } catch { }
+    }
+
+    // balao de aviso que respeita o "so na barra": Warning/Error trazem o icone de volta enquanto o aviso aparece
+    public static void Aviso(NotifyIcon n, int ms, string titulo, string texto, ToolTipIcon tipo) {
+        if (n == null) return;
+        if (n == ni && ocultoPorNos) {
+            if (tipo == ToolTipIcon.Info || tipo == ToolTipIcon.None) return;
+            avisoAte = DateTime.Now.AddMilliseconds(Math.Max(ms, 3000) + 4000);
+            ocultoPorNos = false;
+            try { n.Visible = true; } catch { }
+        }
+        try { n.ShowBalloonTip(ms, titulo, texto, tipo); } catch { }
+    }
+
     class Janela : NativeWindow {
         protected override void WndProc(ref Message m) {
             if (MSG != 0 && m.Msg == MSG) {
@@ -102,6 +147,9 @@ public static class OlgaBarCliente {
         jan.CreateHandle(cp);
         // o Monitor roda como administrador: liberar o comando vindo da barra (processo comum)
         try { ChangeWindowMessageFilterEx(jan.Handle, MSG, 1, IntPtr.Zero); } catch { }
+        // so na barra: sai da bandeja ja na abertura (no logon a barra pode abrir depois; sem ela por 10 s, volta)
+        querOculto = SoNaBarra(nm);
+        AplicarRelogio();
         t = new Timer(); t.Interval = 200; t.Tick += Tick; t.Start();
         // opcao "IconesVisiveis" do instalar.ps1 (Windows 11): marcar os icones do PowerShell como sempre visiveis
         if (Environment.OSVersion.Version.Build >= 22000 && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\OLGA\IconesVisiveis") != null) {
@@ -137,8 +185,11 @@ public static class OlgaBarCliente {
             else if (++semBarra >= 5) { Encaixado = false; semBarra = 0; try { if (AoComando != null) AoComando(4); } catch { } }
         }
         if (!visivel) b = FindWindow(null, TITULO_OCULTA);
+        if (++contaPref >= 5) { contaPref = 0; querOculto = SoNaBarra(nome); }
+        if (b != IntPtr.Zero) semBarraNenhuma = 0; else if (semBarraNenhuma < 1000) semBarraNenhuma++;
+        AplicarRelogio();
         if (b == IntPtr.Zero) { ultBarra = IntPtr.Zero; return; }
-        if (ni == null || ni.Icon == null || !ni.Visible) return;
+        if (ni == null || ni.Icon == null || !(ni.Visible || ocultoPorNos)) return;
         IntPtr h = ni.Icon.Handle;
         string dica = ni.Text ?? "";
         bool mudou = h != ultIcone || dica != ultDica || b != ultBarra;

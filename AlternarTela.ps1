@@ -5,6 +5,8 @@
 # serve tambem de saida quando, duplicado, a tela preta ou outra janela cobre a tela principal.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -91,7 +93,7 @@ function Update-Icone {
 function Set-Modo([bool]$estender) {
     if ($estender) { $r = [AltTela]::Estender() } else { $r = [AltTela]::Duplicar() }
     if ($r -ne 0) {
-        $tray.ShowBalloonTip(3000, 'Alternar tela', "O Windows recusou a mudanca (codigo $r). A 2a tela esta ligada?", 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Alternar tela', "O Windows recusou a mudanca (codigo $r). A 2a tela esta ligada?", 'Warning')
     }
     $script:estado = $null
     Update-Icone
@@ -126,7 +128,7 @@ $timer.Start()
 # Ctrl+Alt+B: alterna Duplicar <-> Estender (igual ao clique no icone)
 $atalho = New-Object OlgaAtalhoTela(3, 0x42)   # 1 = Alt, 2 = Ctrl; 0x42 = B
 $atalho.add_Disparou({ Set-Modo (-not [AltTela]::Estendida()) })
-if (-not $atalho.Ok) { $tray.ShowBalloonTip(4000, 'Alternar tela', 'O atalho Ctrl+Alt+B esta em uso por outro programa.', 'Warning') }
+if (-not $atalho.Ok) { [OlgaBarCliente]::Aviso($tray, 4000, 'Alternar tela', 'O atalho Ctrl+Alt+B esta em uso por outro programa.', 'Warning') }
 
 # Barra OLGA (opcional): manda este icone para a barra do topo enquanto ela estiver aberta
 try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1'); [OlgaBarCliente]::Ligar($tray, 'AlternarTela', 10) } catch { }

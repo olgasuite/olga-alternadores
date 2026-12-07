@@ -12,6 +12,9 @@
 # do VUMeter, encaixadas (BarraCliente comando 3, retangulo em HKCU\Software\OLGA\BarraOLGA Painel_*):
 # se estavam abertas soltas, saem de onde estavam e ficam so no painel. Clique de novo (ou a barra
 # sumir/recolher/desativar) solta e elas voltam como estavam. Com o painel aberto a barra nao some sozinha.
+# Botao "..." > "Icones na bandeja do sistema": marcado = o icone tambem fica na bandeja; desmarcado = so aqui na barra
+# (HKCU\Software\OLGA\Relogio, <Nome> = 0; cada icone le pelo BarraCliente em ~1 s). A Barra OLGA e obrigatoria
+# e nunca sai da bandeja: e o caminho para os icones tirados de la.
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -348,7 +351,7 @@ public class OlgaBarraForm : Form {
         if (c != sobre || nb != sobreBtn) {
             sobre = c; sobreBtn = nb; Invalidate();
             dica.SetToolTip(this, nb == 4 ? (PainelAberto ? "Fechar o painel (Retorno e VU voltam como estavam)" : "Painel: retorno do projetor + VU embaixo da barra")
-                : nb == 3 ? "Alternadores deste PC: instalar, desinstalar, icones sempre visiveis"
+                : nb == 3 ? "Alternadores deste PC: instalar, desinstalar, icones na bandeja ou so na barra"
                 : nb == 1 ? "Recolher (pousar o mouse aqui em cima traz de volta)"
                 : nb == 2 ? "Desativar a barra (nao volta com o mouse; o icone da Barra OLGA na bandeja reativa)"
                 : c >= 0 ? ordem[c].Dica : "");
@@ -468,6 +471,38 @@ $tmrTarefa.add_Tick({
 })
 $tmrTarefa.Start()
 
+# "Icones na bandeja do sistema": marcado = na bandeja tambem; desmarcado = so na Barra OLGA. Grava direto no registro
+# (sem instalador); o icone sai ou volta em ~1 s. O submenu fica aberto para marcar varios de uma vez.
+$REGRELOGIO = 'HKCU:\Software\OLGA\Relogio'
+function Set-Relogio([string]$nome, [bool]$noRelogio) {
+    if (-not (Test-Path $REGRELOGIO)) { New-Item -Path $REGRELOGIO -Force | Out-Null }
+    New-ItemProperty $REGRELOGIO -Name $nome -Value ([int]$noRelogio) -PropertyType DWord -Force | Out-Null
+}
+function Add-MenuRelogio($itens, $estado) {
+    $com = @($estado | Where-Object { $_.Icone -and $_.Instalado })
+    if (-not $com) { return }
+    $sub = New-Object System.Windows.Forms.ToolStripMenuItem 'Icones na bandeja do sistema'
+    $cab = $sub.DropDownItems.Add('Marcado = na bandeja (ao lado do relogio) e na barra. Desmarcado = so na barra:'); $cab.Enabled = $false
+    $marcas = @()
+    foreach ($e in $com) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem ([string]$e.Titulo)
+        $mi.Checked = [bool]$e.Relogio; $mi.Tag = [string]$e.Nome
+        $mi.add_Click({ param($s, $a) $s.Checked = -not $s.Checked; Set-Relogio $s.Tag $s.Checked })
+        [void]$sub.DropDownItems.Add($mi); $marcas += $mi
+    }
+    [void]$sub.DropDownItems.Add('-')
+    $todos = $sub.DropDownItems.Add('Todos na bandeja')
+    $todos.Tag = $marcas
+    $todos.add_Click({ param($s, $a) foreach ($m in $s.Tag) { $m.Checked = $true; Set-Relogio $m.Tag $true } })
+    $nenhum = $sub.DropDownItems.Add('Todos so na barra')
+    $nenhum.Tag = $marcas
+    $nenhum.add_Click({ param($s, $a) foreach ($m in $s.Tag) { $m.Checked = $false; Set-Relogio $m.Tag $false } })
+    $fixa = $sub.DropDownItems.Add('A Barra OLGA fica sempre na bandeja (e por ela que se chega aos outros).'); $fixa.Enabled = $false
+    # clicar num item nao fecha o submenu
+    $sub.DropDown.add_Closing({ param($s, $a) if ($a.CloseReason -eq [System.Windows.Forms.ToolStripDropDownCloseReason]::ItemClicked) { $a.Cancel = $true } })
+    [void]$itens.Add($sub)
+}
+
 function Fill-MenuAlternadores($itens) {
     $itens.Clear()
     $script:instalador = Find-Instalador
@@ -486,10 +521,13 @@ function Fill-MenuAlternadores($itens) {
         if ($e.Nome -eq 'IconesVisiveis') { continue }
         $mi = New-Object System.Windows.Forms.ToolStripMenuItem ([string]$e.Titulo)
         $mi.Checked = [bool]$e.Instalado; $mi.Tag = $e
+        # a Barra OLGA e obrigatoria: nao sai por aqui
+        if ($e.Nome -eq 'BarraOLGA') { $mi.Enabled = $false; [void]$itens.Add($mi); continue }
         $mi.add_Click({ param($s, $a) $t = $s.Tag; Invoke-Alternador $t.Nome (-not [bool]$t.Instalado) $t.Titulo })
         [void]$itens.Add($mi)
     }
     [void]$itens.Add('-')
+    Add-MenuRelogio $itens $estado
     $vis = $estado | Where-Object { $_.Nome -eq 'IconesVisiveis' } | Select-Object -First 1
     if ($vis) {
         $mi = New-Object System.Windows.Forms.ToolStripMenuItem ([string]$vis.Titulo)

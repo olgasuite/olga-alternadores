@@ -9,6 +9,8 @@
 param([string]$Letra)
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.IO;
@@ -212,7 +214,7 @@ function Invoke-Ejetar($disco, [int]$tentativa = 1) {
     $r = [Ejetor]::Ejetar($disco.Numero)
     $tray.Text = 'Ejetar disco externo'
     if ($r.Ok) {
-        $tray.ShowBalloonTip(4000, 'Pode desconectar', "$($disco.Rotulo)`n$($disco.Modelo)", 'Info')
+        [OlgaBarCliente]::Aviso($tray, 4000, 'Pode desconectar', "$($disco.Rotulo)`n$($disco.Modelo)", 'Info')
         $script:ejetou = $true
         return
     }

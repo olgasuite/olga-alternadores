@@ -5,6 +5,8 @@
 # nome lido so quando a saida muda), porque o icone as vezes ficava preso no X.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -260,11 +262,11 @@ function Set-Mudo([bool]$mudo) {
     $id = [AltAudio]::Atual()
     $r = [AltAudio]::DefinirMudo($id, $mudo)
     if ($r -ne 0) {
-        $tray.ShowBalloonTip(3000, 'Alternar audio', "Nao consegui mudar o mudo (codigo $r).", 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Alternar audio', "Nao consegui mudar o mudo (codigo $r).", 'Warning')
     } elseif ($mudo) {
-        $tray.ShowBalloonTip(1500, 'Audio', 'MUDO', 'Info')
+        [OlgaBarCliente]::Aviso($tray, 1500, 'Audio', 'MUDO', 'Info')
     } else {
-        $tray.ShowBalloonTip(1500, 'Saida de audio', (Get-Nome $id), 'Info')
+        [OlgaBarCliente]::Aviso($tray, 1500, 'Saida de audio', (Get-Nome $id), 'Info')
     }
     $script:idAtual = $null
     Update-Estado
@@ -276,11 +278,11 @@ function Set-Saida($s) {
     if ($ant -and $ant -ne $s.Id -and [AltAudio]::Mudo($ant)) { [void][AltAudio]::DefinirMudo($ant, $false) }
     $r = [AltAudio]::Definir($s.Id)
     if ($r -ne 0) {
-        $tray.ShowBalloonTip(3000, 'Alternar audio', "O Windows recusou a mudanca (codigo $r).", 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Alternar audio', "O Windows recusou a mudanca (codigo $r).", 'Warning')
     } else {
         # escolher uma saida = querer ouvir: tira do mudo
         if ([AltAudio]::Mudo($s.Id)) { [void][AltAudio]::DefinirMudo($s.Id, $false) }
-        $tray.ShowBalloonTip(1500, 'Saida de audio', $s.Nome, 'Info')
+        [OlgaBarCliente]::Aviso($tray, 1500, 'Saida de audio', $s.Nome, 'Info')
     }
     $script:idAtual = $null
     Update-Estado
@@ -290,7 +292,7 @@ function Set-Saida($s) {
 function Set-Proxima {
     $lista = @([AltAudio]::Listar())
     if ($lista.Count -eq 0) {
-        $tray.ShowBalloonTip(2000, 'Alternar audio', 'Nenhuma saida de audio disponivel.', 'Info')
+        [OlgaBarCliente]::Aviso($tray, 2000, 'Alternar audio', 'Nenhuma saida de audio disponivel.', 'Info')
         return
     }
     $atual = [AltAudio]::Atual()

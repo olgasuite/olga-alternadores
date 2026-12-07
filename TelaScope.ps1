@@ -13,6 +13,8 @@
 # a troca e o icone avisa. O script em si funciona com qualquer placa.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Text;
@@ -181,7 +183,7 @@ function Update-Icone {
 function Set-Altura([int]$alt) {
     $s = [TScope]::Secundaria()
     if (-not $s) {
-        $tray.ShowBalloonTip(3000, 'Tela Scope', 'Nao ha 2a tela estendida. Ligue a TV/projetor e use Estender.', 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Tela Scope', 'Nao ha 2a tela estendida. Ligue a TV/projetor e use Estender.', 'Warning')
         return
     }
     $p = [TScope]::Principal()
@@ -195,7 +197,7 @@ function Set-Altura([int]$alt) {
 
     $r = [TScope]::Mudar($s.Dev, $LARG, $alt, $x, $y)
     if ($r -ne 0) {
-        $tray.ShowBalloonTip(4000, 'Tela Scope', "O Windows recusou ${LARG}x${alt} (codigo $r). Crie essa resolucao personalizada no painel da placa de video (NVIDIA/AMD/Intel).", 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 4000, 'Tela Scope', "O Windows recusou ${LARG}x${alt} (codigo $r). Crie essa resolucao personalizada no painel da placa de video (NVIDIA/AMD/Intel).", 'Warning')
     } else {
         Start-Sleep -Milliseconds 800
         $n = [TScope]::Secundaria()

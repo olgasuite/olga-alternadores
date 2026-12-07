@@ -14,6 +14,8 @@
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -360,7 +362,7 @@ function Start-Tom([int]$c) {
             $nm = $script:fmt.Nomes[$c]
             $texto = $(if ($FALA[$nm]) { $FALA[$nm] } else { 'Canal ' + ($c + 1) })
             $mono = $(if ($nm -eq 'LFE') { $null } else { Get-Fala $texto $script:fmt.Taxa })
-            if ($nm -ne 'LFE' -and -not $mono) { $tray.ShowBalloonTip(3000, 'TomTeste', 'Sem voz do Windows instalada: tocando pink noise.', 'Warning') }
+            if ($nm -ne 'LFE' -and -not $mono) { [OlgaBarCliente]::Aviso($tray, 3000, 'TomTeste', 'Sem voz do Windows instalada: tocando pink noise.', 'Warning') }
             $pcm = $(if ($nm -ne 'LFE' -and -not $mono) { [OlgaTom]::Gerar($script:fmt, $c, (Get-Nivel)) } else { [OlgaTom]::GerarVoz($script:fmt, $c, (Get-Nivel), $mono) })
         } else {
             $pcm = [OlgaTom]::Gerar($script:fmt, $c, (Get-Nivel))
@@ -370,7 +372,7 @@ function Start-Tom([int]$c) {
         $r = [OlgaTom]::Tocar($script:fmt, $pcm)
     } catch { $r = -1 }
     if ($r -ne 0) {
-        $tray.ShowBalloonTip(3000, 'TomTeste', "Nao consegui tocar nesta saida (codigo $r).", 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'TomTeste', "Nao consegui tocar nesta saida (codigo $r).", 'Warning')
         Stop-Tom; return
     }
     $script:canal = $c
@@ -379,7 +381,7 @@ function Start-Tom([int]$c) {
 
 function Step-Canal {
     $f = [OlgaTom]::Formato()
-    if (-not $f) { $tray.ShowBalloonTip(2000, 'TomTeste', 'Sem saida de audio.', 'Warning'); return }
+    if (-not $f) { [OlgaBarCliente]::Aviso($tray, 2000, 'TomTeste', 'Sem saida de audio.', 'Warning'); return }
     $script:ciclo = $false
     $prox = $script:canal + 1
     if ($prox -ge $f.Canais) { Stop-Tom } else { Start-Tom $prox }
@@ -438,7 +440,7 @@ $timer.add_Tick({
     $f = [OlgaTom]::Formato()
     if (-not $f -or -not $script:fmt -or $f.Id -ne $script:fmt.Id -or $f.Canais -ne $script:fmt.Canais) {
         Stop-Tom
-        $tray.ShowBalloonTip(2500, 'TomTeste', 'Parado: a saida de audio mudou.', 'Info')
+        [OlgaBarCliente]::Aviso($tray, 2500, 'TomTeste', 'Parado: a saida de audio mudou.', 'Info')
         return
     }
     $passo = $(if ((Get-Sinal) -eq 'voz') { [math]::Max(2.5, $script:dur) } else { 3 })

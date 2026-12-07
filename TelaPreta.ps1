@@ -18,6 +18,8 @@
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -416,7 +418,7 @@ function Select-Imagem {
         Copy-Item $dlg.FileName $destino -Force
         $null = [System.Drawing.Image]::FromFile($destino).Dispose()   # confere se e imagem valida
     } catch {
-        $tray.ShowBalloonTip(3000, 'Tela preta', 'Nao consegui usar esse arquivo como imagem.', 'Warning'); return $false
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Tela preta', 'Nao consegui usar esse arquivo como imagem.', 'Warning'); return $false
     }
     Set-Reg 'ImagemArquivo' $destino; Set-Reg 'ImagemOrigem' $dlg.FileName
     $tela.ImagemArquivo = $destino; $tela.Redesenhar()
@@ -473,7 +475,7 @@ function Open-Tela($c) {
     if (-not $jaAberta) {
         $script:playerCheia = Test-PlayerCheia
         $script:emergencia = $script:playerCheia
-        if ($script:emergencia) { $tray.ShowBalloonTip(2500, 'Tela preta: EMERGENCIA', 'Por cima do player em tela cheia. So sai quando voce fechar (clique no icone).', 'Warning') }
+        if ($script:emergencia) { [OlgaBarCliente]::Aviso($tray, 2500, 'Tela preta: EMERGENCIA', 'Por cima do player em tela cheia. So sai quando voce fechar (clique no icone).', 'Warning') }
     }
     [void]$tela.GarantirFrente()
     Update-Icone
@@ -541,7 +543,7 @@ $tray.Visible = $true
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.add_Tick({
-    if ($tela.Conferir()) { Update-Icone; $tray.ShowBalloonTip(2500, 'Tela preta', 'A tela preta tinha aparecido sozinha e foi fechada.', 'Warning') }
+    if ($tela.Conferir()) { Update-Icone; [OlgaBarCliente]::Aviso($tray, 2500, 'Tela preta', 'A tela preta tinha aparecido sozinha e foi fechada.', 'Warning') }
     if (-not $tela.Visible) { return }
     $tela.Ajustar()
     if ($script:emergencia) { return }
@@ -550,7 +552,7 @@ $timer.add_Tick({
     $script:playerCheia = $cheia
     if ($entrou) {
         Close-Tela
-        $tray.ShowBalloonTip(2500, 'Tela preta', 'Fechada: um player entrou em tela cheia nesta tela.', 'Info')
+        [OlgaBarCliente]::Aviso($tray, 2500, 'Tela preta', 'Fechada: um player entrou em tela cheia nesta tela.', 'Info')
     }
 })
 $timer.Start()

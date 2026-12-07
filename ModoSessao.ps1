@@ -33,6 +33,8 @@
 param([switch]$Restaurar)
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Collections.Generic;
@@ -759,7 +761,7 @@ function Invoke-ImporEstendida {
     $r = [OlgaSessaoFundo]::Estender()
     if ($r -eq 0) {
         $script:proxEstender = (Get-Date).AddSeconds(5)
-        $tray.ShowBalloonTip(2500, 'Modo sessao', 'O Windows estava com uma tela so (Duplicar): voltei para Estender.', 'Info')
+        [OlgaBarCliente]::Aviso($tray, 2500, 'Modo sessao', 'O Windows estava com uma tela so (Duplicar): voltei para Estender.', 'Info')
         return $true
     }
     $script:proxEstender = (Get-Date).AddSeconds(30)
@@ -807,7 +809,7 @@ function Enable-Sessao([bool]$auto) {
     Update-Icone
     $msg = $(if ($auto) { 'Ligado sozinho: player em tela cheia ou Playback OLGA aberto.' } else { 'Sem suspensao, sem protecao de tela, sons do sistema mudos, Alto desempenho' + $(if ($WIN10) { ', Nao perturbe.' } else { '.' }) })
     if ($script:falhas) { $msg += ' Nao consegui: ' + ($script:falhas -join ', ') + '.' }
-    $tray.ShowBalloonTip(2500, 'Modo sessao LIGADO', $msg, 'Info')
+    [OlgaBarCliente]::Aviso($tray, 2500, 'Modo sessao LIGADO', $msg, 'Info')
 }
 
 function Disable-Sessao {
@@ -820,7 +822,7 @@ function Disable-Sessao {
     # so volta a ligar sozinho depois que o player sair da tela cheia (ou fechar) e entrar de novo
     $script:vetoAuto = $true
     Update-Icone
-    $tray.ShowBalloonTip(1500, 'Modo sessao', 'Desligado: tudo voltou ao que estava.', 'Info')
+    [OlgaBarCliente]::Aviso($tray, 1500, 'Modo sessao', 'Desligado: tudo voltou ao que estava.', 'Info')
 }
 
 # ---------- Windows Update (administrador) ----------
@@ -853,10 +855,10 @@ function Invoke-WUAdmin([bool]$pausar) {
         $p = Start-Process cmd.exe -ArgumentList ('/c ' + ($cmds -join ' & ')) -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
         $ok = $true
     } catch { $ok = $false }
-    if (-not $ok) { $tray.ShowBalloonTip(2500, 'Windows Update', 'O pedido de administrador foi recusado.', 'Warning'); return }
+    if (-not $ok) { [OlgaBarCliente]::Aviso($tray, 2500, 'Windows Update', 'O pedido de administrador foi recusado.', 'Warning'); return }
     $d = Get-PausaWU
-    if ($pausar) { $tray.ShowBalloonTip(2500, 'Windows Update', $(if ($d) { 'Pausado ate ' + $d.ToString('dd/MM HH:mm') + '.' } else { 'Nao consegui confirmar a pausa.' }), 'Info') }
-    else { $tray.ShowBalloonTip(2500, 'Windows Update', $(if ($d) { 'Ainda aparece pausado.' } else { 'Retomado.' }), 'Info') }
+    if ($pausar) { [OlgaBarCliente]::Aviso($tray, 2500, 'Windows Update', $(if ($d) { 'Pausado ate ' + $d.ToString('dd/MM HH:mm') + '.' } else { 'Nao consegui confirmar a pausa.' }), 'Info') }
+    else { [OlgaBarCliente]::Aviso($tray, 2500, 'Windows Update', $(if ($d) { 'Ainda aparece pausado.' } else { 'Retomado.' }), 'Info') }
 }
 
 # ---------- bandeja ----------

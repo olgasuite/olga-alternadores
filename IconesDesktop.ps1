@@ -7,6 +7,8 @@
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type @'
 using System;
 using System.Text;
@@ -103,7 +105,7 @@ function Update-Icone {
 
 function Switch-Icones {
     if (-not [OlgaIconesDesktop]::Alternar()) {
-        $tray.ShowBalloonTip(3000, 'Icones da Area de Trabalho', 'Nao achei a Area de Trabalho do Explorador.', 'Warning')
+        [OlgaBarCliente]::Aviso($tray, 3000, 'Icones da Area de Trabalho', 'Nao achei a Area de Trabalho do Explorador.', 'Warning')
         return
     }
     Start-Sleep -Milliseconds 150

@@ -12,6 +12,8 @@
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 $lib = Join-Path $PSScriptRoot 'MonitorLib'
 
 # dependencias da biblioteca de sensores: carregar da pasta MonitorLib (qualquer versao)
@@ -940,7 +942,7 @@ $miTask = $menu.Items.Add('Abrir Gerenciador de Tarefas')
 $miVel.add_Click({ $mon.Vel.TestarAgora(); if (-not $mon.Visible) { $mon.Alternar() } })
 $miMostrar.add_Click({ $mon.Alternar() })
 $miTopo.add_Click({ $mon.SempreNaFrente(-not $mon.TopMost) })
-$miIp.add_Click({ [System.Windows.Forms.Clipboard]::SetText($mon.TextoIpconfig()); $tray.ShowBalloonTip(1500, 'Monitor', 'Dados de rede copiados.', 'Info') })
+$miIp.add_Click({ [System.Windows.Forms.Clipboard]::SetText($mon.TextoIpconfig()); [OlgaBarCliente]::Aviso($tray, 1500, 'Monitor', 'Dados de rede copiados.', 'Info') })
 $miTask.add_Click({ Start-Process taskmgr.exe })
 $menu.add_Opening({ $miMostrar.Checked = $mon.Visible; $miTopo.Checked = $mon.TopMost; $miVel.Enabled = -not $mon.Vel.Testando })
 $tray.ContextMenuStrip = $menu

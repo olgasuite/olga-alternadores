@@ -11,6 +11,8 @@
 # Arquivo em ASCII puro.
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# avisos pelo BarraCliente ([OlgaBarCliente]::Aviso): respeitam o icone 'so na Barra OLGA'
+try { . (Join-Path $PSScriptRoot 'BarraCliente.ps1') } catch { }
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
 using System.Drawing;
@@ -218,14 +220,14 @@ function Update-Icone([bool]$forcar = $false) {
     $tray.Text = $d
     # aviso so quando muda o problema (nao a cada leitura)
     $av = ($prob -join '; ')
-    if ($av -and $av -ne $script:avisado) { $tray.ShowBalloonTip(3000, 'Formato de audio', 'Nao confere: ' + $av + '.', 'Warning') }
+    if ($av -and $av -ne $script:avisado) { [OlgaBarCliente]::Aviso($tray, 3000, 'Formato de audio', 'Nao confere: ' + $av + '.', 'Warning') }
     $script:avisado = $av
 }
 
 function Set-Formato([int]$taxa, [int]$bits, [bool]$silencioso = $false) {
     $r = [OlgaFormato]::Definir($taxa, $bits)
-    if ($r) { if (-not $silencioso) { $tray.ShowBalloonTip(3000, 'Formato de audio', "Nao troquei: $r.", 'Warning') }; return $false }
-    if (-not $silencioso) { $tray.ShowBalloonTip(1500, 'Formato de audio', "$([math]::Round($taxa / 1000.0, 1)) kHz / $bits bits", 'Info') }
+    if ($r) { if (-not $silencioso) { [OlgaBarCliente]::Aviso($tray, 3000, 'Formato de audio', "Nao troquei: $r.", 'Warning') }; return $false }
+    if (-not $silencioso) { [OlgaBarCliente]::Aviso($tray, 1500, 'Formato de audio', "$([math]::Round($taxa / 1000.0, 1)) kHz / $bits bits", 'Info') }
     Update-Icone $true
     return $true
 }
@@ -282,7 +284,7 @@ $timer.add_Tick({
     if ((Get-Reg 'Manter' '0') -eq '1' -and ($script:volta % 3) -eq 0) {
         $f = [OlgaFormato]::Ler()
         if ($f -and ($f.Taxa -ne 48000 -or $f.Validos -ne 24)) {
-            if (Set-Formato 48000 24 $true) { $tray.ShowBalloonTip(2000, 'Formato de audio', 'Voltou para 48 kHz / 24 bits.', 'Info') }
+            if (Set-Formato 48000 24 $true) { [OlgaBarCliente]::Aviso($tray, 2000, 'Formato de audio', 'Voltou para 48 kHz / 24 bits.', 'Info') }
         }
     }
 })
